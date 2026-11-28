@@ -1,31 +1,39 @@
+import { DateCalendarButton, StyledFilterSelect } from './FilterControls';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Plus, Wrench, Calendar, Search, MapPin, Pencil, Trash2, X, Printer, ClipboardCheck, Play } from 'lucide-react';
+import { Plus, Wrench, Calendar, Search, MapPin, Pencil, Trash2, X, Printer, ClipboardCheck, Play, Table2, Pause, CheckCircle2 } from 'lucide-react';
 import { AutoGrowTextarea } from './ui/textarea';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { ConfirmActionDialog } from './ConfirmActionDialog';
 import { PrintDocument, type PrintSection } from './PrintDocument';
+import { eligibleMaintenanceInspections } from '@/lib/inspection-selection';
+import { hasFourDigitYear, addCalendarDays } from '@/lib/project-form-validation';
 import { recordClientActivity } from '@/lib/activity-log-client';
 
 interface Maintenance {
   id: string;
+  inspectionId?: string;
   localRoadId: string;
   localRoadName: string;
   type: string;
   scheduledDate: string;
+  dateStarted?: string;
   completedDate?: string;
   cost: number;
   status: 'Scheduled' | 'In Progress' | 'Completed' | 'Deferred';
   description: string;
+  remarks?: string;
 }
 
 interface MaintenanceModuleProps {
   maintenanceRecords: Maintenance[];
   localRoadList: any[];
+  scheduledInspectionIds?: string[];
   inspections: any[];
-  onAddMaintenance: (maintenance: Omit<Maintenance, 'id'>) => void;
-  onEditMaintenance: (maintenance: Maintenance) => void;
+  scheduledArchivedInspections?: any[];
+  onAddMaintenance: (maintenance: Omit<Maintenance, 'id'>) => Promise<boolean> | void;
+  onEditMaintenance: (maintenance: Maintenance) => Promise<boolean> | void;
   onDeleteMaintenance: (id: string) => void;
   onUpdateStatus: (id: string, status: Maintenance['status'], completedDate?: string) => void;
   currentUser: string;
@@ -37,60 +45,47 @@ const maintenanceFormTabs = [
   { id: 'activity', label: 'Maintenance Info' },
 ] as const;
 
-export function MaintenanceModule({ maintenanceRecords, localRoadList, inspections, onAddMaintenance, onEditMaintenance, onDeleteMaintenance, onUpdateStatus, currentUser, userRole = '' }: MaintenanceModuleProps) {
-  const isAdminReadDeleteOnly = userRole === 'Admin';
-  const isEncoder = userRole === 'Staff - Encoder';
+export function MaintenanceModule({ maintenanceRecords, scheduledInspectionIds = [], scheduledArchivedInspections = [], localRoadList, inspections, onAddMaintenance, onEditMaintenance, onDeleteMaintenance, onUpdateStatus, currentUser, userRole = '' }: MaintenanceModuleProps) {
+  // @mine — Admin accounts are displayed as Head Engineer.
+  const isAdminReadDeleteOnly = ['Admin', 'Head Engineer'].includes(userRole);
   const [showForm, setShowForm] = useState(false);
+  const submittingRef = useRef(false);
+  const [isSaving, setIsSaving] = useState(false);
   const [editingRecordId, setEditingRecordId] = useState<string | null>(null);
+  const [selectedInspectionId, setSelectedInspectionId] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState('All');
+  const [filterDate, setFilterDate] = useState('');
+  const filterDateRef = useRef<HTMLInputElement>(null);
+  const [maintenanceView, setMaintenanceView] = useState<'history' | 'overview'>('history');
   const [selectedMaintenance, setSelectedMaintenance] = useState<{ record: Maintenance; referenceId: string } | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Maintenance | null>(null);
   const [projectError, setProjectError] = useState('');
   const [activityError, setActivityError] = useState('');
   const [printSections, setPrintSections] = useState<PrintSection[] | null>(null);
-  const canPrint = userRole === 'Admin' || userRole === 'Staff - Encoder';
+  // @mine — task 14: "All years" or one year for the overview print.
+  const [overviewPrintYear, setOverviewPrintYear] = useState('all');
+  const canPrint = ['Admin', 'Head Engineer', 'Staff - Encoder'].includes(userRole);
   const [activeFormTab, setActiveFormTab] = useState<(typeof maintenanceFormTabs)[number]['id']>('project');
   const formScrollRef = useRef<HTMLFormElement>(null);
   const projectSectionRef = useRef<HTMLElement>(null);
   const activitySectionRef = useRef<HTMLElement>(null);
   const formSectionRefs = [projectSectionRef, activitySectionRef];
-  const maintenanceFilters = ['All', 'For maintenance', 'Completed'];
   const statusStyles: Record<Maintenance['status'], string> = {
     Scheduled: 'border-amber-200 bg-amber-50 text-amber-700',
     'In Progress': 'border-blue-200 bg-blue-50 text-blue-700',
     Completed: 'border-emerald-200 bg-emerald-50 text-emerald-700',
     Deferred: 'border-slate-200 bg-slate-100 text-slate-600',
   };
-  const completedInspections = inspections.filter((inspection) =>
-    inspection.isScheduledAnnualFollowUp !== true &&
-    inspection.isPendingValidationInspection !== true &&
-    !(inspection.isValidationInspection === true && inspection.isPendingValidationInspection !== false)
-  );
-  const latestInspectionByRoadId = new Map<string, any>();
-  for (const inspection of completedInspections) {
-    const current = latestInspectionByRoadId.get(inspection.localRoadId);
-    if (!current || String(inspection.date || '').localeCompare(String(current.date || '')) > 0) {
-      latestInspectionByRoadId.set(inspection.localRoadId, inspection);
-    }
-  }
-  const eligibleRoadIds = new Set(
-    Array.from(latestInspectionByRoadId.entries())
-      .filter(([, inspection]) => {
-        const ratings = Object.values(inspection.conditionRatings || {});
-        return ratings.length > 0
-          ? ratings.some((rating) => rating === 'Fair' || rating === 'Poor' || rating === 'Bad')
-          : Number(inspection.conditionRating) > 0 && Number(inspection.conditionRating) < 8;
-      })
-      .map(([roadId]) => roadId)
-  );
+  const allScheduledIds = [...scheduledInspectionIds, ...maintenanceRecords.map(record => record.inspectionId).filter((id): id is string => !!id)];
+  const eligibleInspections = eligibleMaintenanceInspections(inspections, allScheduledIds, scheduledArchivedInspections);
+  const eligibleRoadIds = new Set(eligibleInspections.map(inspection => inspection.localRoadId));
   const eligibleProjects = localRoadList.filter((item) =>
     eligibleRoadIds.has(item.id) ||
     (editingRecordId !== null && maintenanceRecords.some((record) =>
       record.id === editingRecordId && record.localRoadId === item.id
     ))
   );
-  const visibleRecords = maintenanceRecords
+  const matchingRecords = maintenanceRecords
     .slice()
     .reverse()
     .map((record, index) => ({
@@ -99,21 +94,21 @@ export function MaintenanceModule({ maintenanceRecords, localRoadList, inspectio
     }))
     .filter(({ record, referenceId }) => {
       const road = localRoadList.find((item) => item.id === record.localRoadId);
-      const matchesStatus = statusFilter === 'All' ||
-        (statusFilter === 'For maintenance' ? record.status !== 'Completed' : record.status === 'Completed');
+      const inspectionDate = record.inspectionId ? [...inspections, ...scheduledArchivedInspections].find(item => item.id === record.inspectionId && item.localRoadId === record.localRoadId)?.date : undefined;
+      const displayedDate = maintenanceView === 'overview' ? (record.status === 'Completed' ? record.completedDate : record.dateStarted) : (record.status === 'Completed' ? record.completedDate : inspectionDate);
+      const matchesDate = !filterDate || displayedDate === filterDate;
       const query = searchTerm.trim().toLowerCase();
-      const searchable = [
-        referenceId,
-        record.localRoadName,
-        road?.projectName,
-        road?.roadNetworkId,
-        road?.barangay,
-        road?.location,
-        record.description,
-        record.type,
-      ].filter(Boolean).join(' ').toLowerCase();
-      return matchesStatus && searchable.includes(query);
+      const name = road?.projectName || road?.name || record.localRoadName;
+      const searchable = (maintenanceView === 'overview'
+        ? [name, displayedDate, record.status, record.remarks]
+        : [referenceId, name, road?.barangay || 'Location not set', displayedDate, record.status, record.status === 'Completed' ? 'Completed' : 'Inspection'])
+        .filter(Boolean).join(' ').toLowerCase();
+      return matchesDate && searchable.includes(query);
     });
+  const visibleRecords = maintenanceView === 'overview' && overviewPrintYear !== 'all'
+    ? matchingRecords.filter(({record}) => ((record.status === 'Completed' ? record.completedDate : record.dateStarted) || '').slice(0, 4) === overviewPrintYear)
+    : matchingRecords;
+
   const [formData, setFormData] = useState({
     localRoadId: '',
     projectName: '',
@@ -123,10 +118,10 @@ export function MaintenanceModule({ maintenanceRecords, localRoadList, inspectio
     contractor: '',
     dateStarted: '',
     completionDate: '',
-    maintenanceType: 'Corrective Type',
+    maintenanceType: 'Corrective Maintenance',
     maintenanceActivities: '',
     remarks: '',
-    type: 'Corrective Type',
+    type: 'Corrective Maintenance',
     scheduledDate: '',
     cost: 0,
     description: '',
@@ -138,9 +133,29 @@ export function MaintenanceModule({ maintenanceRecords, localRoadList, inspectio
   }, [showForm, editingRecordId]);
 
   const selectedProject = localRoadList.find(item => item.id === formData.localRoadId);
+  const editingRecord = editingRecordId ? maintenanceRecords.find(record => record.id === editingRecordId) : undefined;
+  const projectInspections = eligibleInspections.filter(item => item.localRoadId === formData.localRoadId);
+  const linkedInspectionId = editingRecord ? editingRecord.inspectionId : projectInspections.find(item => item.id === selectedInspectionId)?.id || projectInspections[0]?.id;
+  const linkedInspection = [...inspections, ...scheduledArchivedInspections].find(item => item.id === linkedInspectionId && item.localRoadId === formData.localRoadId);
+  const minimumMaintenanceDate = linkedInspection ? addCalendarDays(linkedInspection.date, 1) : null;
+  const inspectionUnavailable = !!editingRecord?.inspectionId && !minimumMaintenanceDate;
   const openMaintenanceDetails = (record: Maintenance, referenceId: string) => {
     setSelectedMaintenance({ record, referenceId });
   };
+  const maintenanceHistoryFor = (selected: Maintenance): Maintenance[] => maintenanceRecords
+    .filter(item => item.localRoadId === selected.localRoadId)
+    .slice().sort((a, b) => {
+      const inspectionFor = (item: Maintenance) => [...inspections, ...scheduledArchivedInspections].find(i => i.id === item.inspectionId);
+      const ai = inspectionFor(a); const bi = inspectionFor(b);
+      const ay = ai?.annualFollowUpYear || Number((ai?.date || a.dateStarted || a.scheduledDate || '').slice(0, 4)) || 0;
+      const by = bi?.annualFollowUpYear || Number((bi?.date || b.dateStarted || b.scheduledDate || '').slice(0, 4)) || 0;
+      return ay - by || String(a.dateStarted || a.scheduledDate || '').localeCompare(String(b.dateStarted || b.scheduledDate || '')) || a.id.localeCompare(b.id);
+    });
+  const maintenanceYear = (record: Maintenance) => {
+    const linked = [...inspections, ...scheduledArchivedInspections].find(i => i.id === record.inspectionId);
+    return linked?.annualFollowUpYear as number | undefined;
+  };
+
   const printMaintenance = (record: Maintenance, referenceId: string) => {
     const road = localRoadList.find((item) => item.id === record.localRoadId);
     void recordClientActivity(
@@ -159,18 +174,18 @@ export function MaintenanceModule({ maintenanceRecords, localRoadList, inspectio
           { label: 'Project Description', value: road?.projectDescription || road?.description, width: 'full' },
         ],
       },
-      {
-        title: 'Maintenance Activity Information',
+      ...maintenanceHistoryFor(record).map(item => ({
+        title: `Maintenance Activity Information${maintenanceYear(item) ? ` · Annual Follow-up ${maintenanceYear(item)}` : ''}`,
         fields: [
-          { label: 'Date Started', value: road?.dateBuilt, width: 'third' },
-          { label: 'Completion Date', value: record.completedDate, width: 'third' },
-          { label: 'Type of Maintenance', value: record.type, width: 'third' },
-          { label: 'Status', value: record.status, width: 'third' },
-          { label: 'Scheduled Date', value: record.scheduledDate, width: 'third' },
-          { label: 'Budget', value: `Php ${Number(record.cost || 0).toLocaleString()}`, width: 'third' },
-          { label: 'Maintenance Activities', value: record.description, width: 'full' },
+          { label: 'Date Started', value: item.dateStarted, width: 'third' as const },
+          { label: 'Completion Date', value: item.completedDate, width: 'third' as const },
+          { label: 'Type of Maintenance', value: item.type, width: 'third' as const },
+          { label: 'Status', value: item.status, width: 'third' as const },
+          { label: 'Scheduled Date', value: item.scheduledDate, width: 'third' as const },
+          { label: 'Maintenance Activities', value: item.description, width: 'full' as const },
+          { label: 'Remarks', value: item.remarks, width: 'full' as const },
         ],
-      },
+      })),
     ]);
     setSelectedMaintenance(null);
   };
@@ -212,6 +227,7 @@ export function MaintenanceModule({ maintenanceRecords, localRoadList, inspectio
     const selected = localRoadList.find(item => item.id === projectId);
 
     setProjectError('');
+    setSelectedInspectionId('');
     setFormData(prev => ({
       ...prev,
       localRoadId: projectId,
@@ -220,8 +236,8 @@ export function MaintenanceModule({ maintenanceRecords, localRoadList, inspectio
       projectDescription: selected?.projectDescription || selected?.description || '',
       location: selected?.location || '',
       contractor: selected?.contractorName || '',
-      dateStarted: selected?.dateBuilt || '',
-      completionDate: selected?.actualCompletionDate || '',
+      dateStarted: prev.dateStarted,
+      completionDate: prev.completionDate,
       type: prev.type,
       scheduledDate: prev.scheduledDate,
       cost: prev.cost,
@@ -231,6 +247,7 @@ export function MaintenanceModule({ maintenanceRecords, localRoadList, inspectio
 
   const resetForm = () => {
     setEditingRecordId(null);
+    setSelectedInspectionId('');
     setProjectError('');
     setActivityError('');
     setFormData({
@@ -242,10 +259,10 @@ export function MaintenanceModule({ maintenanceRecords, localRoadList, inspectio
       contractor: '',
       dateStarted: '',
       completionDate: '',
-      maintenanceType: 'Corrective Type',
+      maintenanceType: 'Corrective Maintenance',
       maintenanceActivities: '',
       remarks: '',
-      type: 'Corrective Type',
+      type: 'Corrective Maintenance',
       scheduledDate: '',
       cost: 0,
       description: '',
@@ -263,11 +280,11 @@ export function MaintenanceModule({ maintenanceRecords, localRoadList, inspectio
       projectDescription: road?.projectDescription || road?.description || '',
       location: road?.location || '',
       contractor: road?.contractorName || '',
-      dateStarted: road?.dateBuilt || '',
+      dateStarted: record.dateStarted || '',
       completionDate: record.scheduledDate,
-      maintenanceType: record.type,
+      maintenanceType: ['Corrective', 'Corrective Type'].includes(record.type) ? 'Corrective Maintenance' : record.type,
       maintenanceActivities: record.description,
-      remarks: record.description,
+      remarks: record.remarks || '',
       type: record.type,
       scheduledDate: record.scheduledDate,
       cost: record.cost,
@@ -276,41 +293,51 @@ export function MaintenanceModule({ maintenanceRecords, localRoadList, inspectio
     setShowForm(true);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.localRoadId) {
       setProjectError('Please select a project before submitting the maintenance activity.');
       returnToSection(projectSectionRef, 'project', '[aria-label="Select project"]');
       return;
     }
-    if (!formData.dateStarted || !formData.completionDate || !formData.maintenanceType || !formData.maintenanceActivities.trim()) {
-      setActivityError([
-        !formData.dateStarted ? 'Date started is required.' : '',
-        !formData.completionDate ? 'Completion date is required.' : '',
-        !formData.maintenanceType ? 'Select a maintenance type.' : '',
-        !formData.maintenanceActivities.trim() ? 'Enter the maintenance activities.' : '',
-      ].filter(Boolean).join(' '));
-      returnToSection(activitySectionRef, 'activity', !formData.completionDate ? 'input[type="date"]:not([readonly])' : 'textarea');
+    const invalidDate = [formData.dateStarted, formData.completionDate].some(date => !!date && !hasFourDigitYear(date));
+    const tooEarly = (!!minimumMaintenanceDate && [formData.dateStarted, formData.completionDate].some(date => !!date && date < minimumMaintenanceDate)) || (!!formData.dateStarted && !!formData.completionDate && formData.completionDate < formData.dateStarted);
+    if (inspectionUnavailable || tooEarly) { setActivityError(inspectionUnavailable ? 'The linked inspection date could not be verified.' : 'Please fill out valid date.'); returnToSection(activitySectionRef, 'activity'); return; }
+    if (invalidDate || !formData.maintenanceType || (editingRecordId && (!formData.dateStarted || !formData.completionDate || !formData.maintenanceActivities.trim() || !formData.remarks.trim()))) {
+      setActivityError(invalidDate ? 'Please fill out valid date.' : 'Please fill out this field.');
+      returnToSection(activitySectionRef, 'activity');
       return;
     }
 
     const localRoad = localRoadList.find(item => item.id === formData.localRoadId);
     if (localRoad) {
+      const inspection = projectInspections.find(item => item.id === linkedInspectionId);
+      if (!editingRecordId && !inspection) { setProjectError('This inspection is no longer available for scheduling. Refresh and try again.'); return; }
       const recordDetails = {
+        ...(editingRecordId ? {} : { inspectionId: inspection?.id }),
         localRoadId: formData.localRoadId,
         localRoadName: localRoad.name,
         type: formData.maintenanceType || formData.type,
-        scheduledDate: formData.completionDate || formData.scheduledDate || formData.dateStarted,
+        scheduledDate: formData.completionDate,
+        dateStarted: formData.dateStarted,
         cost: Number(formData.cost) || 0,
-        description: formData.maintenanceActivities || formData.remarks || formData.description,
+        description: formData.maintenanceActivities || formData.description,
+        remarks: formData.remarks,
       };
-      if (editingRecordId) {
-        const existingRecord = maintenanceRecords.find((record) => record.id === editingRecordId);
-        if (!existingRecord) return;
-        onEditMaintenance({ ...existingRecord, ...recordDetails });
-      } else {
-        onAddMaintenance({ ...recordDetails, status: 'Scheduled' });
-      }
+      if (submittingRef.current) return;
+      submittingRef.current = true;
+      setIsSaving(true);
+      try {
+        if (editingRecordId) {
+          const existingRecord = maintenanceRecords.find(record => record.id === editingRecordId);
+          if (!existingRecord) return;
+          const saved = await onEditMaintenance({ ...existingRecord, ...recordDetails });
+          if (saved === false) return;
+        } else {
+          const saved = await onAddMaintenance({ ...recordDetails, status: 'Scheduled' });
+          if (saved === false) return;
+        }
+      } finally { submittingRef.current = false; setIsSaving(false); }
       resetForm();
       setShowForm(false);
     }
@@ -318,6 +345,30 @@ export function MaintenanceModule({ maintenanceRecords, localRoadList, inspectio
 
   const handleDelete = (record: Maintenance) => {
     setPendingDelete(record);
+  };
+
+  // @mine — task 14: the overview is printable as a whole or for one year, Head Engineer only.
+  const canPrintOverview = ['Admin', 'Head Engineer'].includes(userRole);
+  const maintenanceDate = (record: Maintenance) => (record.status === 'Completed' ? record.completedDate : record.dateStarted) || '';
+  const overviewYears = Array.from(new Set(maintenanceRecords
+    .map(record => String(maintenanceDate(record)).slice(0, 4))
+    .filter(year => /^\d{4}$/.test(year)))).sort();
+  const printOverview = (year: string) => {
+    const sections: PrintSection[] = visibleRecords
+      .filter(({ record }) => year === 'all' || String(maintenanceDate(record)).slice(0, 4) === year)
+      .map(({ record }) => {
+        const road = localRoadList.find(item => item.id === record.localRoadId);
+        return {
+          title: road?.projectName || road?.name || record.localRoadName || 'Project',
+          fields: [
+            { label: 'Maintenance Date', value: maintenanceDate(record), width: 'half' as const },
+            { label: 'Status', value: record.status || '', width: 'half' as const },
+            { label: 'Remarks', value: record.remarks || '', width: 'full' as const },
+          ],
+        };
+      });
+    if (!sections.length) { window.alert('There is nothing to print for this selection yet.'); return; }
+    setPrintSections(sections);
   };
 
   return (
@@ -350,28 +401,22 @@ export function MaintenanceModule({ maintenanceRecords, localRoadList, inspectio
               type="search"
               value={searchTerm}
               onChange={(event) => setSearchTerm(event.target.value)}
-              placeholder="Search by road project, network ID, barangay, or activity..."
+              placeholder="Search..."
               aria-label="Search maintenance records"
-              className="w-full rounded-2xl border border-slate-200 bg-slate-50 py-3 pl-12 pr-4 text-slate-700 outline-none placeholder:text-slate-400 focus:border-blue-300 focus:ring-2 focus:ring-blue-100"
+              className="w-full rounded-2xl border border-slate-200 bg-slate-50 py-3 pl-9 pr-2 text-slate-700 outline-none placeholder:text-slate-400 focus:border-blue-300 focus:ring-2 focus:ring-blue-100"
             />
           </label>
-          <div className="flex max-w-full gap-1 overflow-x-auto rounded-2xl bg-slate-100 p-1" role="group" aria-label="Filter maintenance records by status">
-            {maintenanceFilters.map((filter) => (
-              <button
-                key={filter}
-                type="button"
-                onClick={() => setStatusFilter(filter)}
-                aria-pressed={statusFilter === filter}
-                className={`shrink-0 rounded-xl px-4 py-2.5 font-medium transition ${
-                  statusFilter === filter
-                    ? 'bg-white text-blue-700 shadow-sm'
-                    : 'text-slate-700 hover:bg-white/70'
-                }`}
-              >
-                {filter}
-              </button>
-            ))}
-          </div>
+          <div className="flex w-full items-center gap-2 sm:w-auto">
+              <div className="relative w-[190px] max-w-full shrink-0">
+                <Calendar aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-blue-500" />
+                <input type="date" aria-label="Filter by maintenance completion date" min="1000-01-01" max="9999-12-31" ref={filterDateRef}
+                  onChange={event => { if (event.currentTarget.value && event.currentTarget.validity.valid) setFilterDate(event.currentTarget.value); }}
+                  onBlur={event => { if (!event.currentTarget.value) setFilterDate(''); }}
+                  className="date-filter-input h-auto min-h-[46px] w-full rounded-2xl border border-slate-200 bg-slate-50 py-3 pl-9 pr-8 text-slate-700 outline-none focus:border-blue-300 focus:ring-2 focus:ring-blue-100 sm:w-[190px]" />
+              <DateCalendarButton inputRef={filterDateRef} value={filterDate} onChange={setFilterDate} label="Open maintenance date calendar" />
+              </div>
+              {filterDate && <button type="button" onClick={() => { if (filterDateRef.current) filterDateRef.current.value = ''; setFilterDate(''); }} className="shrink-0 text-sm font-medium text-blue-700 hover:text-blue-900">Clear</button>}
+            </div>
         </div>
       </section>
 
@@ -419,21 +464,21 @@ export function MaintenanceModule({ maintenanceRecords, localRoadList, inspectio
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">
                   <div>
                     <label className="block text-xs font-medium text-gray-700 mb-1">Project / Program / Activity Name</label>
-                    <Select value={formData.localRoadId} onValueChange={handleProjectSelection} required>
+                    <Select value={formData.localRoadId} onValueChange={handleProjectSelection} disabled={editingRecordId !== null} required>
                       <SelectTrigger aria-label="Select project">
                         <SelectValue placeholder="Select project" />
                       </SelectTrigger>
                       <SelectContent>
                         {eligibleProjects.map(item => (
                           <SelectItem key={item.id} value={item.id}>
-                            {item.projectName || item.name} ({item.projectCategory || item.type})
+                            {item.projectName || item.name}
                           </SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
                     {eligibleProjects.length === 0 && (
                       <p className="mt-2 text-xs text-slate-500">
-                        No projects have a Fair, Poor, or Bad rating in their latest completed inspection.
+                        No projects are currently available.
                       </p>
                     )}
                     {projectError && (
@@ -488,24 +533,36 @@ export function MaintenanceModule({ maintenanceRecords, localRoadList, inspectio
               <section ref={activitySectionRef} className="scroll-mt-4 pt-5">
                 <h3 className="text-[1.05rem] font-bold mb-3 text-gray-900">Maintenance Activity Information</h3>
 
+                {!editingRecordId && projectInspections.length > 0 && <div className="mb-3">
+                  <label htmlFor="maintenance-inspection" className="block text-xs font-medium text-gray-700 mb-1">Inspection record</label>
+                  <select id="maintenance-inspection" className="w-full rounded-sm border border-gray-300 bg-white p-2" value={linkedInspectionId || ''} onChange={event => setSelectedInspectionId(event.target.value)}>
+                    {projectInspections.map(item => <option key={item.id} value={item.id}>{item.date}{item.annualFollowUpYear ? ` (Follow-up ${item.annualFollowUpYear})` : ''}</option>)}
+                  </select>
+                </div>}
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-3">
                   <div>
-                    <label className="block text-xs font-medium text-gray-700 mb-1">Date Started *</label>
+                    <label className="block text-xs font-medium text-gray-700 mb-1">Date Started{editingRecordId ? ' *' : ''}</label>
                     <input
                       type="date"
                       value={formData.dateStarted}
-                      readOnly
-                      className="w-full px-3 py-2 border border-gray-300 rounded-sm bg-gray-50 text-gray-900 cursor-not-allowed"
+                      min={minimumMaintenanceDate || "2000-01-01"} max="9999-12-31" required={!!editingRecordId}
+                      onChange={e => setFormData({ ...formData, dateStarted: e.target.value })}
+                      onInvalid={e => e.currentTarget.setCustomValidity(e.currentTarget.validity.valueMissing ? 'Please fill out this field.' : 'Please fill out valid date.')}
+                      onInput={e => e.currentTarget.setCustomValidity('')}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-sm bg-gray-50 text-gray-900"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-gray-700 mb-1">Completion Date *</label>
+                    <label className="block text-xs font-medium text-gray-700 mb-1">Completion Date{editingRecordId ? ' *' : ''}</label>
                     <input
                       type="date"
                       value={formData.completionDate}
+                      min={formData.dateStarted && (!minimumMaintenanceDate || formData.dateStarted > minimumMaintenanceDate) ? formData.dateStarted : minimumMaintenanceDate || "2000-01-01"} max="9999-12-31"
+                      onInvalid={e => e.currentTarget.setCustomValidity(e.currentTarget.validity.valueMissing ? 'Please fill out this field.' : 'Please fill out valid date.')}
+                      onInput={e => e.currentTarget.setCustomValidity('')}
                       onChange={(e) => setFormData({ ...formData, completionDate: e.target.value })}
                       className="w-full px-3 py-2 border border-gray-300 rounded-sm bg-gray-50 text-gray-900"
-                      required
+                      required={!!editingRecordId}
                     />
                   </div>
                   <div>
@@ -519,20 +576,20 @@ export function MaintenanceModule({ maintenanceRecords, localRoadList, inspectio
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="Corrective Type">Corrective Type</SelectItem>
+                        <SelectItem value="Corrective Maintenance">Corrective Maintenance</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
                 </div>
 
                 <div className="mb-3">
-                  <label className="block text-xs font-medium text-gray-700 mb-1">Maintenance Activities*</label>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">Maintenance Activities{editingRecordId ? '*' : ''}</label>
                   <AutoGrowTextarea
                     value={formData.maintenanceActivities}
                     onChange={(e) => setFormData({ ...formData, maintenanceActivities: e.target.value, description: e.target.value })}
                     rows={3}
                     className="w-full resize-y px-3 py-2 border border-gray-300 rounded-sm bg-gray-50 text-gray-900"
-                    required
+                    required={!!editingRecordId}
                   />
                   {activityError && (
                     <p role="alert" className="mt-2 text-xs font-medium text-red-600">{activityError}</p>
@@ -540,10 +597,13 @@ export function MaintenanceModule({ maintenanceRecords, localRoadList, inspectio
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-gray-700 mb-1">Remarks</label>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">Remarks{editingRecordId ? ' *' : ''}</label>
                   <AutoGrowTextarea
                     value={formData.remarks}
                     onChange={(e) => setFormData({ ...formData, remarks: e.target.value })}
+                    onInvalid={(e) => e.currentTarget.setCustomValidity('Please fill out this field.')}
+                    onInput={(e) => e.currentTarget.setCustomValidity('')}
+                    required={!!editingRecordId}
                     rows={3}
                     className="w-full resize-y px-3 py-2 border border-gray-300 rounded-sm bg-gray-50 text-gray-900"
                   />
@@ -563,9 +623,10 @@ export function MaintenanceModule({ maintenanceRecords, localRoadList, inspectio
                 </button>
                 <button
                   type="submit"
+                  disabled={isSaving}
                   className="px-4 py-2 bg-blue-600 text-white rounded-sm hover:bg-blue-700 transition-colors text-sm"
                 >
-                  {editingRecordId ? 'Save Changes' : 'Submit'}
+                  {isSaving ? (editingRecordId ? 'Updating...' : 'Saving...') : (editingRecordId ? 'Save Changes' : 'Submit')}
                 </button>
               </div>
             </form>
@@ -595,42 +656,43 @@ export function MaintenanceModule({ maintenanceRecords, localRoadList, inspectio
                   <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                     <div>
                       <p className="mb-2 text-sm font-medium text-gray-700">Project / Program / Activity Name</p>
-                      <p className="min-h-[3rem] rounded-lg border border-gray-300 bg-gray-100 px-4 py-3 text-gray-700">{road?.projectName || road?.name || record.localRoadName || 'N/A'}</p>
+                      <p className="min-h-[3rem] rounded-lg border border-gray-300 bg-gray-100 px-4 py-3 text-gray-700">{road?.projectName || road?.name || record.localRoadName || ''}</p>
                     </div>
                     <div>
                       <p className="mb-2 text-sm font-medium text-gray-700">Project Category</p>
-                      <p className="min-h-[3rem] rounded-lg border border-gray-300 bg-gray-100 px-4 py-3 text-gray-700">{road?.projectCategory || road?.type || 'N/A'}</p>
+                      <p className="min-h-[3rem] rounded-lg border border-gray-300 bg-gray-100 px-4 py-3 text-gray-700">{road?.projectCategory || road?.type || ''}</p>
                     </div>
                     <div>
                       <p className="mb-2 text-sm font-medium text-gray-700">Location</p>
-                      <p className="min-h-[3rem] rounded-lg border border-gray-300 bg-gray-100 px-4 py-3 text-gray-700">{road?.location || road?.barangay || 'N/A'}</p>
+                      <p className="min-h-[3rem] rounded-lg border border-gray-300 bg-gray-100 px-4 py-3 text-gray-700">{road?.location || road?.barangay || ''}</p>
                     </div>
                     <div>
                       <p className="mb-2 text-sm font-medium text-gray-700">Contractor</p>
-                      <p className="min-h-[3rem] rounded-lg border border-gray-300 bg-gray-100 px-4 py-3 text-gray-700">{road?.contractorName || record.localRoadName || 'N/A'}</p>
+                      <p className="min-h-[3rem] rounded-lg border border-gray-300 bg-gray-100 px-4 py-3 text-gray-700">{road?.contractorName || ''}</p>
                     </div>
                     <div className="sm:col-span-2">
                       <p className="mb-2 text-sm font-medium text-gray-700">Project Description</p>
                       <p className="min-h-[5rem] whitespace-pre-wrap rounded-lg border border-gray-300 bg-gray-100 px-4 py-3 text-gray-700">
-                        {road?.projectDescription || road?.description || 'N/A'}
+                        {road?.projectDescription || road?.description || ''}
                       </p>
                     </div>
                   </div>
                 </section>
-                <section className="pt-5">
-                  <h3 className="mb-4 text-lg font-semibold text-gray-900">Maintenance Activity Information</h3>
+                {maintenanceHistoryFor(record).map((record) => (
+                <section key={record.id} className="pt-5">
+                  <h3 className="mb-4 text-lg font-semibold text-gray-900">{`Maintenance Activity Information${maintenanceYear(record) ? ` · Annual Follow-up ${maintenanceYear(record)}` : ''}`}</h3>
                   <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
                     <div>
-                      <p className="mb-2 text-sm font-medium text-gray-700">Date Started *</p>
-                      <p className="min-h-[3rem] rounded-lg border border-gray-300 bg-gray-100 px-4 py-3 text-gray-700">{road?.dateBuilt || 'N/A'}</p>
+                      <p className="mb-2 text-sm font-medium text-gray-700">Date Started</p>
+                      <p className="min-h-[3rem] rounded-lg border border-gray-300 bg-gray-100 px-4 py-3 text-gray-700">{record.dateStarted || ''}</p>
                     </div>
                     <div>
-                      <p className="mb-2 text-sm font-medium text-gray-700">Completion Date *</p>
-                      <p className="min-h-[3rem] rounded-lg border border-gray-300 bg-gray-100 px-4 py-3 text-gray-700">{record.completedDate || 'N/A'}</p>
+                      <p className="mb-2 text-sm font-medium text-gray-700">Completion Date</p>
+                      <p className="min-h-[3rem] rounded-lg border border-gray-300 bg-gray-100 px-4 py-3 text-gray-700">{record.completedDate || ''}</p>
                     </div>
                     <div>
-                      <p className="mb-2 text-sm font-medium text-gray-700">Type of Maintenance *</p>
-                      <p className="min-h-[3rem] rounded-lg border border-gray-300 bg-gray-100 px-4 py-3 text-gray-700">{record.type || 'N/A'}</p>
+                      <p className="mb-2 text-sm font-medium text-gray-700">Type of Maintenance</p>
+                      <p className="min-h-[3rem] rounded-lg border border-gray-300 bg-gray-100 px-4 py-3 text-gray-700">{record.type || ''}</p>
                     </div>
                     <div>
                       <p className="mb-2 text-sm font-medium text-gray-700">Status</p>
@@ -638,20 +700,21 @@ export function MaintenanceModule({ maintenanceRecords, localRoadList, inspectio
                     </div>
                     <div>
                       <p className="mb-2 text-sm font-medium text-gray-700">Scheduled Date</p>
-                      <p className="min-h-[3rem] rounded-lg border border-gray-300 bg-gray-100 px-4 py-3 text-gray-700">{record.scheduledDate || 'N/A'}</p>
-                    </div>
-                    <div>
-                      <p className="mb-2 text-sm font-medium text-gray-700">Budget</p>
-                      <p className="min-h-[3rem] rounded-lg border border-gray-300 bg-gray-100 px-4 py-3 text-gray-700">Php {Number(record.cost || 0).toLocaleString()}</p>
+                      <p className="min-h-[3rem] rounded-lg border border-gray-300 bg-gray-100 px-4 py-3 text-gray-700">{record.scheduledDate || ''}</p>
                     </div>
                     <div className="md:col-span-3">
-                      <p className="mb-2 text-sm font-medium text-gray-700">Maintenance Activities *</p>
+                      <p className="mb-2 text-sm font-medium text-gray-700">Maintenance Activities</p>
                       <p className="min-h-[5rem] whitespace-pre-wrap rounded-lg border border-gray-300 bg-gray-100 px-4 py-3 text-gray-700">
-                        {record.description || 'N/A'}
+                        {record.description || ''}
                       </p>
+                    </div>
+                    <div className="md:col-span-3">
+                      <p className="mb-2 text-sm font-medium text-gray-700">Remarks</p>
+                      <p className="min-h-[3rem] whitespace-pre-wrap rounded-lg border border-gray-300 bg-gray-100 px-4 py-3 text-gray-700">{record.remarks || ''}</p>
                     </div>
                   </div>
                 </section>
+                ))}
                 {canPrint && (
                   <div className="mt-5 flex justify-end border-t border-slate-200 pt-5">
                     <button type="button" onClick={() => printMaintenance(record, referenceId)} className="inline-flex items-center gap-2 rounded-md bg-blue-700 px-5 py-2 text-sm font-medium text-white hover:bg-blue-800">
@@ -665,17 +728,50 @@ export function MaintenanceModule({ maintenanceRecords, localRoadList, inspectio
         })()}
       </Dialog>
 
-      <div className="flex items-center justify-between gap-4 py-1">
-        <h2 className="flex items-center gap-3 text-2xl font-bold text-blue-700">
-          <ClipboardCheck className="h-6 w-6 text-blue-600" />
-          Maintenance History
-        </h2>
+      <div className="flex flex-wrap items-center justify-between gap-4 py-1">
+        <div role="tablist" aria-label="Maintenance views" className="flex flex-wrap items-end gap-2 border-b border-slate-200">
+          <button type="button" role="tab" aria-selected={maintenanceView === 'history'} onClick={() => setMaintenanceView('history')}
+            className={`inline-flex items-center gap-2 rounded-t-2xl px-6 py-4 font-semibold transition-colors ${maintenanceView === 'history' ? 'border-b-2 border-blue-600 bg-white text-blue-600' : 'text-slate-500 hover:text-slate-900'}`}>
+            <ClipboardCheck className="h-5 w-5" aria-hidden="true" /> Maintenance History
+          </button>
+          <button type="button" role="tab" aria-selected={maintenanceView === 'overview'} onClick={() => setMaintenanceView('overview')}
+            className={`inline-flex items-center gap-2 rounded-t-2xl px-6 py-4 font-semibold transition-colors ${maintenanceView === 'overview' ? 'border-b-2 border-blue-600 bg-white text-blue-600' : 'text-slate-500 hover:text-slate-900'}`}>
+            <Table2 className="h-5 w-5" aria-hidden="true" /> Overview
+          </button>
+        </div>
         <span className="text-sm text-slate-500">{visibleRecords.length} records listed</span>
       </div>
-
+      {maintenanceView === 'overview' ? (
+        <div role="tabpanel" aria-label="Maintenance Overview" className="min-w-0 max-w-full overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
+          <table className="w-full min-w-[1000px] table-fixed border-separate border-spacing-0 text-left">
+            <colgroup><col style={{width: '33%'}} /><col style={{width: '16%'}} /><col style={{width: '14%'}} /><col />{canPrintOverview && <col style={{width: 224}} />}</colgroup>
+            <thead className="border-b border-gray-200 bg-gray-50"><tr>
+              <th className="px-6 py-3 text-xs font-semibold uppercase text-slate-600">Project Name</th>
+              <th className="px-6 py-3 text-xs font-semibold uppercase text-slate-600">Maintenance Date</th>
+              <th className="px-6 py-3 text-xs font-semibold uppercase text-slate-600">Status</th>
+              <th className="px-6 py-3 text-xs font-semibold uppercase text-slate-600">Remarks</th>
+              {canPrintOverview && <th className="w-px whitespace-nowrap pl-4 pr-8 py-3 text-right"><span className="inline-flex items-center gap-2"><StyledFilterSelect compact label="Print maintenance overview year" value={overviewPrintYear} onChange={setOverviewPrintYear} options={[{value: 'all', label: 'All years'}, ...overviewYears.map(year => ({value: year, label: year}))]} /><button type="button" aria-label="Print maintenance overview" onClick={() => printOverview(overviewPrintYear)} className="inline-flex items-center rounded-lg p-2 text-blue-700 hover:bg-blue-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400" title="Print overview"><Printer className="h-5 w-5" aria-hidden="true" /></button></span></th>}
+            </tr></thead>
+            <tbody className="divide-y divide-gray-200 bg-white">
+              {visibleRecords.map(({record, referenceId}) => {
+                const road = localRoadList.find(item => item.id === record.localRoadId);
+                const name = road?.projectName || road?.name || record.localRoadName;
+                return <tr key={record.id} tabIndex={0} aria-label={`View maintenance details for ${name}`} onClick={() => openMaintenanceDetails(record, referenceId)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openMaintenanceDetails(record, referenceId); } }} className="cursor-pointer hover:bg-blue-50/60 focus:outline-none focus-visible:bg-blue-50">
+                  <td className="break-words px-6 py-4 font-medium text-blue-700">{name}</td>
+                  <td className="whitespace-nowrap px-6 py-4 text-sm text-slate-600">{(record.status === 'Completed' ? record.completedDate : record.dateStarted) || ''}</td>
+                  <td className="px-6 py-4"><span className={`inline-flex whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold ${statusStyles[record.status]}`}>{record.status}</span></td>
+                  <td colSpan={canPrintOverview ? 2 : 1} className="whitespace-pre-wrap px-6 py-4 text-sm text-slate-600">{record.remarks || ''}</td>
+                </tr>;
+              })}
+              {visibleRecords.length === 0 && <tr><td colSpan={canPrintOverview ? 5 : 4} className="px-6 py-10 text-center text-slate-500">No maintenance records match your search or filters.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      ) : (
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
           {visibleRecords.map(({ record, referenceId }) => {
             const road = localRoadList.find((item) => item.id === record.localRoadId);
+            const inspectionDate = record.inspectionId ? [...inspections, ...scheduledArchivedInspections].find(item => item.id === record.inspectionId && item.localRoadId === record.localRoadId)?.date : undefined;
             return (
               <article key={record.id} className="group flex h-[200px] flex-col rounded-[22px] border border-slate-200 bg-white p-4 shadow-sm transition hover:border-blue-300 hover:shadow-[0_0_0_3px_rgba(96,165,250,0.22),0_10px_25px_rgba(30,64,175,0.12)]">
                 <div
@@ -694,7 +790,7 @@ export function MaintenanceModule({ maintenanceRecords, localRoadList, inspectio
                 <div className="flex items-center justify-between gap-3 text-sm leading-5 text-slate-700">
                   <span className="truncate">{referenceId}</span>
                   <span className="shrink-0 text-right">
-                    {record.completedDate || record.scheduledDate || 'Date not set'}
+                    {record.status === 'Completed' ? (record.completedDate || '') : (inspectionDate || '')}
                   </span>
                 </div>
 
@@ -703,7 +799,7 @@ export function MaintenanceModule({ maintenanceRecords, localRoadList, inspectio
                   </h2>
                 <p className="mt-1 flex items-center gap-1.5 text-sm text-slate-500">
                   <MapPin className="h-4 w-4 shrink-0" />
-                  {road?.barangay || road?.location || 'Location not set'}
+                  {road?.barangay || 'Location not set'}
                 </p>
                 <div className="mt-3 flex flex-wrap items-center gap-2">
                   <span className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${statusStyles[record.status]}`}>
@@ -711,38 +807,37 @@ export function MaintenanceModule({ maintenanceRecords, localRoadList, inspectio
                   </span>
                 </div>
                 </div>
-                <div className="mt-auto flex items-center justify-between gap-2 border-t border-slate-200 pt-3">
+                <div className="mt-3 flex -translate-y-1 items-center justify-between gap-2 border-t border-slate-200 pt-1">
                   <span className="flex items-center gap-1.5 text-sm text-slate-500">
-                    <Calendar className="h-4 w-4 text-slate-400" />
-                    {record.completedDate ? `Completed: ${record.completedDate}` : `Target: ${record.scheduledDate || 'Not set'}`}
+                    {(record.status === 'Completed' ? record.completedDate : inspectionDate) && <><Calendar className="h-4 w-4 text-slate-400" />
+                    {record.status === 'Completed' ? `Completed: ${record.completedDate}` : `Inspection: ${inspectionDate}`}</>}
                   </span>
                   <div className="flex shrink-0 items-center gap-2">
                     {!isAdminReadDeleteOnly && (
                       <>
-                        <button type="button" onClick={(event) => { event.stopPropagation(); startEditing(record); }} aria-label={`Edit maintenance record for ${record.localRoadName}`} className="inline-flex items-center gap-1 text-sm font-semibold text-blue-700 hover:underline">
-                          <Pencil className="h-3.5 w-3.5" /> Edit
-                        </button>
+                        {/* @mine — icon-only controls keep accessible names and visible focus. */}
+                        {record.status !== 'Scheduled' && record.status !== 'Deferred' && <button type="button" onClick={(event) => { event.stopPropagation(); startEditing(record); }} aria-label={`Edit maintenance record for ${record.localRoadName}`} title="Edit" className="rounded-md p-2 text-slate-500 transition-colors hover:bg-blue-50 hover:text-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+                          <Pencil className="h-4 w-4" aria-hidden="true" />
+                        </button>}
                         {record.status === 'Scheduled' && (
-                          <button type="button" onClick={(event) => { event.stopPropagation(); onUpdateStatus(record.id, 'In Progress'); }} className="text-sm font-semibold text-blue-700 hover:underline">Start</button>
+                          <button type="button" onClick={(event) => { event.stopPropagation(); onUpdateStatus(record.id, 'In Progress'); }} aria-label={`Start maintenance for ${record.localRoadName}`} title="Start" className="rounded-md p-2 text-slate-500 hover:text-blue-700"><Play className="h-4 w-4" aria-hidden="true" /></button>
                         )}
                         {record.status === 'Deferred' && (
-                          <button type="button" onClick={(event) => { event.stopPropagation(); onUpdateStatus(record.id, 'In Progress'); }} className="inline-flex items-center gap-1 text-sm font-semibold text-blue-700 hover:underline">
-                            <Play className="h-3.5 w-3.5" /> Continue
+                          <button type="button" onClick={(event) => { event.stopPropagation(); onUpdateStatus(record.id, 'In Progress'); }} aria-label={`Continue maintenance for ${record.localRoadName}`} title="Continue" className="rounded-md p-2 text-slate-500 transition-colors hover:bg-blue-50 hover:text-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+                            <Play className="h-4 w-4" aria-hidden="true" />
                           </button>
                         )}
                         {record.status === 'In Progress' && (
-                          <button type="button" onClick={(event) => { event.stopPropagation(); onUpdateStatus(record.id, 'Completed', new Date().toISOString().split('T')[0]); }} className="text-sm font-semibold text-emerald-600 hover:underline">Complete</button>
+                          <button type="button" onClick={(event) => { event.stopPropagation(); if (!hasFourDigitYear(record.dateStarted || '') || !hasFourDigitYear(record.scheduledDate) || !record.type?.trim() || !record.description?.trim() || !record.remarks?.trim()) { window.alert('Complete the maintenance information before marking it completed.'); return; } onUpdateStatus(record.id, 'Completed', record.scheduledDate); }} aria-label={`Complete maintenance for ${record.localRoadName}`} title="Complete" className="rounded-md p-2 text-slate-500 hover:text-emerald-700"><CheckCircle2 className="h-4 w-4" aria-hidden="true" /></button>
                         )}
                         {record.status !== 'Completed' && record.status !== 'Deferred' && (
-                          <button type="button" onClick={(event) => { event.stopPropagation(); onUpdateStatus(record.id, 'Deferred'); }} className="text-sm text-slate-500 hover:text-slate-800">Defer</button>
+                          <button type="button" onClick={(event) => { event.stopPropagation(); onUpdateStatus(record.id, 'Deferred'); }} aria-label={`Defer maintenance for ${record.localRoadName}`} title="Defer" className="rounded-md p-2 text-slate-500 hover:text-amber-700"><Pause className="h-4 w-4" aria-hidden="true" /></button>
                         )}
                       </>
                     )}
-                    {!isEncoder && (
-                      <button type="button" onClick={(event) => { event.stopPropagation(); handleDelete(record); }} aria-label={`Delete maintenance record for ${record.localRoadName}`} className="rounded-md p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600">
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    )}
+                    {['Admin', 'Head Engineer'].includes(userRole) && <button type="button" onClick={(event) => { event.stopPropagation(); handleDelete(record); }} aria-label={`Delete maintenance record for ${record.localRoadName}`} title="Delete" className="rounded-md p-2 text-slate-500 transition-colors hover:bg-red-50 hover:text-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500">
+                      <Trash2 className="h-4 w-4" aria-hidden="true" />
+                    </button>}
                   </div>
                 </div>
               </article>
@@ -754,6 +849,7 @@ export function MaintenanceModule({ maintenanceRecords, localRoadList, inspectio
             </div>
           )}
           </div>
+      )}
       <div className="mb-10 mt-auto flex flex-col gap-2 border-t border-slate-200 px-1 pt-4 text-sm text-slate-500 sm:flex-row sm:items-center sm:justify-between">
         <span>Showing {visibleRecords.length} of {maintenanceRecords.length} total maintenance records</span>
         <span className="font-medium text-blue-700">Municipality of Mabini, Batangas</span>
@@ -764,7 +860,7 @@ export function MaintenanceModule({ maintenanceRecords, localRoadList, inspectio
           if (!open) setPendingDelete(null);
         }}
         title="Delete maintenance record?"
-        description={`Delete the maintenance record for ${pendingDelete?.localRoadName || 'this project'}? This action cannot be undone.`}
+        description={`Archive the maintenance record for ${pendingDelete?.localRoadName || 'this project'}? It can be restored from System Management.`}
         onConfirm={() => {
           if (pendingDelete) onDeleteMaintenance(pendingDelete.id);
           setPendingDelete(null);

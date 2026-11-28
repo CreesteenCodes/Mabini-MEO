@@ -1,16 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { User, Plus, Edit, Trash2, Shield, X, Save, Users, Activity, Archive, Search, Lock, Unlock, CheckCircle2, Award, UserX, ChevronDown, KeyRound, Eye, EyeOff, CalendarDays, Check } from 'lucide-react';
+import { User, Plus, Edit, Trash2, Shield, X, Save, Users, Activity, Archive, Search, Lock, Unlock, CheckCircle2, Award, UserX, KeyRound, Eye, EyeOff, CalendarDays, RotateCcw, ChevronDown, Check } from 'lucide-react';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from './ui/dropdown-menu';
+import { DateCalendarButton, StyledFilterSelect } from './FilterControls';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-  DropdownMenuTrigger,
-} from './ui/dropdown-menu';
+// @mine — step 8: the 30-day archive retention, shown per archived record.
+import { purgeScheduleLabel } from '@/lib/retention';
 
 interface UserData {
   id: string;
@@ -43,6 +38,8 @@ interface ActivityLog {
 
 interface ArchivedRecord {
   id: string;
+  // @mine — step 8: when the record was archived, so the row can show its deletion date.
+  archivedAt?: string;
   projectName?: string;
   name?: string;
   roadName?: string;
@@ -63,17 +60,19 @@ interface ArchivedRecord {
   description?: string;
 }
 
-const AVAILABLE_ROLES = ['Admin', 'Encoder', 'Validator', 'Inspector'] as const;
+// @mine — these are the labels the API/session already use (ROLE_FROM_DB); the old
+// short list ('Admin', 'Encoder', …) matched no stored role, so the select showed
+// blank and the server coerced every choice into an Encoder.
+const AVAILABLE_ROLES = ['Head Engineer', 'Staff - Encoder', 'Staff - Inspector', 'Staff - Validator'] as const;
 
 const getRoleDisplayName = (role: string) => {
-  const displayNames: Record<string, string> = {
-    Admin: 'Head Engineer',
-    Encoder: 'Staff - Encoder',
-    Inspector: 'Staff - Inspector',
-    Validator: 'Staff - Validator',
+  const aliases: Record<string, string> = {
+    'admin': 'Head Engineer', 'head engineer': 'Head Engineer', 'head_engineer': 'Head Engineer',
+    'encoder': 'Staff - Encoder', 'staff_encoder': 'Staff - Encoder', 'staff - encoder': 'Staff - Encoder',
+    'inspector': 'Staff - Inspector', 'staff_inspector': 'Staff - Inspector', 'staff - inspector': 'Staff - Inspector',
+    'validator': 'Staff - Validator', 'staff_validator': 'Staff - Validator', 'staff - validator': 'Staff - Validator',
   };
-
-  return displayNames[role] ?? role;
+  return aliases[role.trim().toLowerCase()] ?? role;
 };
 
 const getNextEmployeeId = (userList: UserData[]) => {
@@ -100,92 +99,43 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
   const [activeTab, setActiveTab] = useState<'accounts' | 'activity' | 'archived'>('accounts');
   const [archiveFilter, setArchiveFilter] = useState<'users' | 'projects' | 'inspections' | 'maintenance'>('users');
   const [activityDateFilter, setActivityDateFilter] = useState('');
+  const activityDateRef = useRef<HTMLInputElement>(null);
+  const [userRoleFilter, setUserRoleFilter] = useState('All Roles');
+  const [userStatusFilter, setUserStatusFilter] = useState('All Status');
   const [activityUserFilter, setActivityUserFilter] = useState('All Users');
   const [activeUserFormTab, setActiveUserFormTab] = useState<'account' | 'access'>('account');
   const userFormScrollRef = useRef<HTMLDivElement>(null);
   const userAccountSectionRef = useRef<HTMLElement>(null);
   const userAccessSectionRef = useRef<HTMLElement>(null);
-  const [users, setUsers] = useState<UserData[]>([
-    {
-      id: '1',
-      employeeId: 'EMP-0001',
-      name: 'Admin User',
-      email: 'admin@municipal.gov',
-      username: 'admin',
-      role: 'Head Engineer',
-      status: 'Active',
-      createdDate: '2026-01-15',
-    },
-    {
-      id: '2',
-      employeeId: 'EMP-0002',
-      name: 'John Encoder',
-      email: 'john.encoder@municipal.gov',
-      username: 'encoder',
-      role: 'Staff - Encoder',
-      status: 'Active',
-      createdDate: '2026-02-10',
-    },
-    {
-      id: '3',
-      employeeId: 'EMP-0003',
-      name: 'Peter Inspector',
-      email: 'peter.inspector@municipal.gov',
-      username: 'inspector',
-      role: 'Staff - Inspector',
-      status: 'Active',
-      createdDate: '2026-03-05',
-    },
-    {
-      id: '4',
-      employeeId: 'EMP-0004',
-      name: 'Maria Validator',
-      email: 'maria.validator@municipal.gov',
-      username: 'validator',
-      role: 'Staff - Validator',
-      status: 'Active',
-      createdDate: '2026-03-20',
-    },
-  ]);
+  const [users, setUsers] = useState<UserData[]>([]);
 
   const [archivedUsers, setArchivedUsers] = useState<UserData[]>([]);
   const [archivedRecords, setArchivedRecords] = useState<ArchivedRecord[]>([]);
   const [archivedInspections, setArchivedInspections] = useState<ArchivedRecord[]>([]);
   const [archivedMaintenance, setArchivedMaintenance] = useState<ArchivedRecord[]>([]);
-  const [activityLogs, setActivityLogs] = useState<ActivityLog[]>([
-    {
-      id: '1',
-      user: 'admin',
-      action: 'User Created',
-      timestamp: '2026-08-30 10:30:00',
-      details: 'Created user John Encoder',
-    },
-    {
-      id: '2',
-      user: 'admin',
-      action: 'Role Updated',
-      timestamp: '2026-08-30 09:15:00',
-      details: 'Changed Peter Inspector role to Inspector',
-    },
-    {
-      id: '3',
-      user: 'admin',
-      action: 'User Activated',
-      timestamp: '2026-08-29 14:45:00',
-      details: 'Activated Maria Validator account',
-    },
-    {
-      id: '4',
-      user: 'admin',
-      action: 'System Configuration',
-      timestamp: '2026-08-29 11:20:00',
-      details: 'Updated system settings',
-    },
-  ]);
+  const [activityLogs, setActivityLogs] = useState<ActivityLog[]>([]);
+  const [activityLoading, setActivityLoading] = useState(true);
+  const [activityError, setActivityError] = useState('');
 
   const [search, setSearch] = useState('');
   const [showAddForm, setShowAddForm] = useState(false);
+  const [savingUser, setSavingUser] = useState(false);
+  const [savingPassword, setSavingPassword] = useState(false);
   const [showPasswordForm, setShowPasswordForm] = useState(false);
+  // @mine — null = unknown; false = no master code yet (first-run setup allowed).
+  const [masterCodeConfigured, setMasterCodeConfigured] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    if (!showPasswordForm) return;
+    let cancelled = false;
+    fetch('/api/auth/unlock')
+      .then((response) => (response.ok ? response.json() : null))
+      .then((payload) => {
+        if (!cancelled && payload) setMasterCodeConfigured(Boolean(payload.hasMasterCode));
+      })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [showPasswordForm]);
   const [editingUser, setEditingUser] = useState<UserData | null>(null);
   const generatedEmployeeId = getNextEmployeeId(users);
   const moveToUserFormTab = (tab: 'account' | 'access') => {
@@ -203,7 +153,7 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
     email: '',
     username: '',
     password: '',
-    role: 'Admin',
+    role: 'Staff - Inspector',
     status: 'Active' as UserData['status'],
   });
   const [passwordForm, setPasswordForm] = useState({
@@ -249,18 +199,29 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
   }, []);
 
   useEffect(() => {
-    Promise.all([fetch('/api/activity-logs'), fetch('/api/local-road'), fetch('/api/inspections'), fetch('/api/maintenance')])
-      .then(async ([logsResponse, roadsResponse, inspectionsResponse, maintenanceResponse]) => {
-        const logsPayload = await logsResponse.json();
+    let cancelled = false;
+    fetch('/api/activity-logs')
+      .then(async response => {
+        const payload = await response.json();
+        if (!response.ok || !Array.isArray(payload.logs)) throw new Error(payload?.message || 'Unable to load activity logs.');
+        if (!cancelled) setActivityLogs(previous => [...previous.filter(entry => !payload.logs.some((log: ActivityLog) => log.id === entry.id)), ...payload.logs]);
+      })
+      .catch((error: unknown) => { if (!cancelled) setActivityError(error instanceof Error ? error.message : 'Unable to load activity logs.'); })
+      .finally(() => { if (!cancelled) setActivityLoading(false); });
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    Promise.all([fetch('/api/local-road'), fetch('/api/inspections'), fetch('/api/maintenance')])
+      .then(async ([roadsResponse, inspectionsResponse, maintenanceResponse]) => {
         const roadsPayload = await roadsResponse.json();
         const inspectionsPayload = await inspectionsResponse.json();
         const maintenancePayload = await maintenanceResponse.json();
-        if (logsResponse.ok && Array.isArray(logsPayload.logs)) setActivityLogs(logsPayload.logs);
         if (roadsResponse.ok && Array.isArray(roadsPayload.archived)) setArchivedRecords(roadsPayload.archived);
         if (inspectionsResponse.ok && Array.isArray(inspectionsPayload.archived)) setArchivedInspections(inspectionsPayload.archived);
         if (maintenanceResponse.ok && Array.isArray(maintenancePayload.archived)) setArchivedMaintenance(maintenancePayload.archived);
       })
-      .catch((error) => console.error('Failed to load activity logs and archived records.', error));
+      .catch((error) => console.error('Failed to load archived records.', error));
   }, []);
 
   useEffect(() => {
@@ -305,14 +266,30 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
     window.dispatchEvent(new Event('local-road-records-changed'));
   };
 
-  const handleDeleteRecord = async (id: string) => {
-    const response = await fetch(`/api/local-road?id=${encodeURIComponent(id)}&permanent=true`, { method: 'DELETE' });
-    if (!response.ok) {
-      setDialog({ isOpen: true, type: 'error', title: 'Delete Failed', message: 'Unable to permanently delete the archived record.' });
-      return;
-    }
-    await refreshArchivedRecords();
-    window.dispatchEvent(new Event('local-road-records-changed'));
+  // Ask before any permanent deletion; the request is sent only after confirmation.
+  const confirmDeleteArchivedRecord = (kind: 'project' | 'inspection' | 'maintenance', record: ArchivedRecord) => {
+    const name = record.projectName || record.localRoadName || record.roadName || record.name || 'Unnamed project';
+    const date = kind === 'inspection' ? record.date : kind === 'maintenance' ? record.scheduledDate : undefined;
+    setDialog({
+      isOpen: true,
+      type: 'confirmation',
+      title: `Delete Archived ${kind === 'project' ? 'Project' : kind === 'inspection' ? 'Inspection' : 'Maintenance'}`,
+      message: `Permanently delete the archived ${kind} record for ${name}${date ? ` (${date})` : ''}? This action cannot be undone and may also remove related data.`,
+      onConfirm: async () => {
+        try {
+          const response = kind === 'project'
+            ? await fetch(`/api/local-road?id=${encodeURIComponent(record.id)}&permanent=true`, { method: 'DELETE' })
+            : kind === 'inspection'
+              ? await fetch(`/api/inspections?id=${encodeURIComponent(record.id)}&permanent=true`, { method: 'DELETE' })
+              : await fetch('/api/maintenance?permanent=true', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: record.id }) });
+          if (!response.ok) throw new Error(`Unable to permanently delete the archived ${kind} record.`);
+          await refreshArchivedRecords();
+          window.dispatchEvent(new Event('local-road-records-changed'));
+        } catch (error) {
+          setDialog({ isOpen: true, type: 'error', title: 'Delete Failed', message: error instanceof Error ? error.message : 'Unable to delete the archived record.' });
+        }
+      },
+    });
   };
 
   const refreshLockStatus = async () => {
@@ -360,7 +337,7 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
     archivedMaintenance.length;
   const getAccountRole = (role: string) => role.replace(/^Staff\s*-\s*/i, '').toLowerCase();
   const activityRoleGroups = [
-    { role: 'Admin', accounts: activityAccounts.filter((user) => ['admin', 'head engineer'].includes(user.role.toLowerCase())) },
+    { role: 'Admin', accounts: activityAccounts.filter((user) => getRoleDisplayName(user.role) === 'Head Engineer') },
     { role: 'Encoder', accounts: activityAccounts.filter((user) => getAccountRole(user.role) === 'encoder') },
     { role: 'Inspector', accounts: activityAccounts.filter((user) => getAccountRole(user.role) === 'inspector') },
     { role: 'Validator', accounts: activityAccounts.filter((user) => getAccountRole(user.role) === 'validator') },
@@ -375,6 +352,8 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
     }
     if (!activityDateFilter) return true;
 
+    const displayedIsoDate = /^\d{4}-\d{2}-\d{2}/.exec(log.timestamp)?.[0];
+    if (displayedIsoDate) return displayedIsoDate === activityDateFilter;
     const timestamp = new Date(log.timestamp);
     if (Number.isNaN(timestamp.getTime())) return false;
     const localDate = [
@@ -386,6 +365,7 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
   });
 
   const handleAddUser = () => {
+    if (savingUser) return;
     const username = formData.username || formData.email.split('@')[0] || generatedEmployeeId.toLowerCase();
     if (!formData.name || !formData.email || !formData.password) {
       setDialog({
@@ -397,6 +377,8 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
       return;
     }
 
+    if (formData.password.length < 8 || formData.password.length > 64) { setDialog({ isOpen: true, type: 'error', title: 'Validation Error', message: 'Password must be between 8 and 64 characters.' }); return; }
+    setSavingUser(true);
     fetch('/api/auth/status', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -419,7 +401,7 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
       handleClose();
     }).catch(error => {
       setDialog({ isOpen: true, type: 'error', title: 'Create Account Failed', message: error instanceof Error ? error.message : 'Unable to create the user account.' });
-    });
+    }).finally(() => setSavingUser(false));
   };
 
   const handleEditUser = (user: UserData) => {
@@ -437,7 +419,9 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
   };
 
   const handleSaveEdit = async () => {
-    if (!editingUser) return;
+    if (!editingUser || savingUser) return;
+    if (formData.password && (formData.password.length < 8 || formData.password.length > 64)) { setDialog({ isOpen: true, type: 'error', title: 'Validation Error', message: 'Password must be between 8 and 64 characters.' }); return; }
+    setSavingUser(true);
 
     try {
       const response = await fetch('/api/auth/status', {
@@ -448,7 +432,18 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
       const payload = await response.json();
       if (!response.ok) throw new Error(payload?.message || 'Unable to update the user account.');
       await refreshUserAccounts();
-      void recordActivity('User Updated', `Updated user ${formData.name}`);
+      // @mine — record whether the sign-in email changed (never the password).
+      const changes: string[] = [];
+      if (editingUser.email.toLowerCase() !== formData.email.trim().toLowerCase()) {
+        changes.push(`email ${editingUser.email} → ${formData.email.trim()}`);
+      }
+      if (editingUser.role !== formData.role) {
+        changes.push(`role ${editingUser.role} → ${formData.role}`);
+      }
+      const detail = changes.length
+        ? `Updated user ${formData.name} (${changes.join(', ')})`
+        : `Updated user ${formData.name}`;
+      void recordActivity('User Updated', detail);
     } catch (error) {
       setDialog({
         isOpen: true,
@@ -457,10 +452,10 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
         message: error instanceof Error ? error.message : 'Unable to update the user account.',
       });
       return;
-    }
+    } finally { setSavingUser(false); }
 
     setEditingUser(null);
-    setFormData({ name: '', email: '', username: '', password: '', role: 'Encoder', status: 'Active' });
+    setFormData({ name: '', email: '', username: '', password: '', role: 'Staff - Inspector', status: 'Active' });
     setShowAddForm(false);
   };
 
@@ -705,12 +700,26 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
   };
 
   const handlePasswordUpdate = async () => {
-    if (!passwordForm.currentPassword || !passwordForm.newPassword || !passwordForm.confirmPassword) {
+    // @mine — the "current" code only exists from the second change onward.
+    const needsCurrent = masterCodeConfigured !== false;
+    if ((needsCurrent && !passwordForm.currentPassword) || !passwordForm.newPassword || !passwordForm.confirmPassword) {
       setDialog({
         isOpen: true,
         type: 'error',
         title: 'Validation Error',
-        message: 'Please fill in all password fields.',
+        message: needsCurrent
+          ? 'Please fill in all password fields.'
+          : 'Enter the new master code and confirm it.',
+      });
+      return;
+    }
+
+    if (passwordForm.newPassword.length < 8) {
+      setDialog({
+        isOpen: true,
+        type: 'error',
+        title: 'Validation Error',
+        message: 'The master code must be at least 8 characters long.',
       });
       return;
     }
@@ -725,6 +734,8 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
       return;
     }
 
+    if (savingPassword) return;
+    setSavingPassword(true);
     try {
       const response = await fetch('/api/auth/unlock', {
         method: 'PATCH',
@@ -762,7 +773,7 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
         title: 'Update Failed',
         message: 'Failed to update master password. Please try again.',
       });
-    }
+    } finally { setSavingPassword(false); }
   };
 
   const handleClose = () => {
@@ -770,12 +781,15 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
     setShowPasswordForm(false);
     setActiveUserFormTab('account');
     setEditingUser(null);
-    setFormData({ name: '', email: '', username: '', password: '', role: 'Encoder', status: 'Active' });
+    setFormData({ name: '', email: '', username: '', password: '', role: 'Staff - Inspector', status: 'Active' });
     setPasswordForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
   };
 
   const filteredUsers = users.filter((user) => {
     const term = search.trim().toLowerCase();
+    const normalizedRole = getRoleDisplayName(user.role);
+    if (userRoleFilter !== 'All Roles' && normalizedRole !== userRoleFilter) return false;
+    if (userStatusFilter !== 'All Status' && user.status !== userStatusFilter) return false;
     if (!term) return true;
 
     const searchable = [
@@ -816,7 +830,7 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
         </div>
         {activeTab === 'accounts' && (
           <div className="flex items-center gap-3">
-            <button onClick={() => { setEditingUser(null); setShowUserPassword(false); setFormData({ name: '', email: '', username: '', password: '', role: 'Encoder', status: 'Active' }); setActiveUserFormTab('account'); setShowAddForm(true); }} className="flex items-center gap-2 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 px-6 py-3.5 font-semibold text-white shadow-[0_8px_16px_rgba(37,99,235,0.2)] transition hover:brightness-105">
+            <button onClick={() => { setEditingUser(null); setShowUserPassword(false); setFormData({ name: '', email: '', username: '', password: '', role: 'Staff - Inspector', status: 'Active' }); setActiveUserFormTab('account'); setShowAddForm(true); }} className="flex items-center gap-2 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 px-6 py-3.5 font-semibold text-white shadow-[0_8px_16px_rgba(37,99,235,0.2)] transition hover:brightness-105">
               <Plus className="w-5 h-5" />
               Create User Account
             </button>
@@ -904,7 +918,7 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
           <div className="rounded-[22px] border border-slate-200 bg-white p-5 shadow-sm">
             <div className="flex flex-wrap items-center gap-3">
             <div className="shrink-0 rounded-2xl border border-slate-200 bg-white px-4 py-3">
-              <h2 className="text-xl font-bold text-slate-900">All Users <span className="ml-2 text-sm font-medium text-slate-400">({users.length} active records)</span></h2>
+              <h2 className="text-xl font-bold text-slate-900">All Users</h2>
             </div>
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
               <div className="relative min-w-[260px] flex-1">
@@ -913,18 +927,18 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
                   type="search"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search employee ID, name, email, or role..."
+                  placeholder="Search..."
                   className="h-[46px] w-full rounded-2xl border border-slate-200 bg-slate-50 py-3 pl-12 pr-4 text-sm text-slate-700 outline-none placeholder:text-slate-400 focus:border-blue-300 focus:ring-2 focus:ring-blue-100"
                 />
               </div>
-              <button type="button" className="flex items-center justify-between gap-8 rounded-2xl border border-slate-200 px-5 py-3 text-left font-medium text-slate-700">All Roles <ChevronDown className="h-4 w-4 text-slate-400" /></button>
-              <button type="button" className="flex items-center justify-between gap-8 rounded-2xl border border-slate-200 px-5 py-3 text-left font-medium text-slate-700">All Status <ChevronDown className="h-4 w-4 text-slate-400" /></button>
+              <StyledFilterSelect label="Filter users by role" value={userRoleFilter} onChange={setUserRoleFilter} options={['All Roles', 'Head Engineer', 'Staff - Encoder', 'Staff - Inspector', 'Staff - Validator'].map(value => ({value, label: value}))} />
+              <StyledFilterSelect label="Filter users by status" value={userStatusFilter} onChange={setUserStatusFilter} options={['All Status', 'Active', 'Inactive'].map(value => ({value, label: value}))} />
             </div>
             </div>
           </div>
           <div className="rounded-[22px] border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="overflow-x-auto">
-            <table className="w-full">
+            <div className="max-w-full overflow-x-auto rounded-xl">
+            <table className="w-full border-separate border-spacing-0">
               <thead className="bg-gray-50 border-b border-gray-200">
                 <tr>
                   <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Employee ID</th>
@@ -969,7 +983,7 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm">
                       <div className="flex gap-2">
-                        {lockedUsers[user.username.toLowerCase()] && user.role !== 'Admin' && (
+                        {lockedUsers[user.username.toLowerCase()] && user.role !== 'Head Engineer' && (
                           <button onClick={() => handleUnlock(user)} title="Unlock this account" className="text-green-500 hover:text-green-700 p-1" aria-label={`Unlock ${user.name}`}>
                             <Unlock className="w-5 h-5" />
                           </button>
@@ -999,82 +1013,39 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
 
       {/* Activity Logs Tab */}
       {activeTab === 'activity' && (
-        <div className="bg-white rounded-b-lg shadow-lg p-6">
+        <div className="min-w-0 rounded-[22px] border border-slate-200 bg-white p-5 shadow-sm">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-xl font-bold text-[#0ea5e9]">Activity Logs</h2>
             <div className="flex flex-wrap items-center justify-end gap-3">
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <button
-                    type="button"
-                    aria-label="Filter by user"
-                    className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition hover:border-blue-200 hover:bg-blue-50/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-300"
-                  >
-                    <User aria-hidden="true" className="h-4 w-4 text-slate-600" />
-                    <span>Filter by User: {selectedActivityAccount?.name ?? 'All Users'}</span>
-                    <ChevronDown aria-hidden="true" className="h-4 w-4 text-slate-400" />
-                  </button>
+                  <button type="button" aria-label="Filter by user" title={selectedActivityAccount?.name || 'All Users'} className="inline-flex w-40 max-w-full items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 font-medium text-slate-700"><span className="min-w-0 truncate">{selectedActivityAccount?.name || 'All Users'}</span><ChevronDown className="h-4 w-4 shrink-0" /></button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent
-                  align="end"
-                  side="bottom"
-                  sideOffset={6}
-                  className="z-[100] min-w-[190px] rounded-xl border border-blue-100 bg-white p-1.5 text-slate-700 shadow-[0_12px_30px_rgba(15,23,42,0.16)]"
-                >
-                  <DropdownMenuItem
-                    onSelect={() => setActivityUserFilter('All Users')}
-                    className="cursor-pointer rounded-lg px-3 py-2 text-sm focus:bg-blue-50 focus:text-blue-700"
-                  >
-                    <span className="flex-1">All Users</span>
-                    {activityUserFilter === 'All Users' && <Check aria-hidden="true" className="h-4 w-4 text-blue-600" />}
-                  </DropdownMenuItem>
-                  {activityRoleGroups.map(({ role, accounts }) => (
-                    <DropdownMenuSub key={role}>
-                      <DropdownMenuSubTrigger className="cursor-pointer rounded-lg px-3 py-2 text-sm focus:bg-blue-50 focus:text-blue-700 data-[state=open]:bg-blue-50 data-[state=open]:text-blue-700">
-                        {role}
-                      </DropdownMenuSubTrigger>
-                      <DropdownMenuSubContent className="z-[101] min-w-[210px] rounded-xl border border-blue-100 bg-white p-1.5 text-slate-700 shadow-[0_12px_30px_rgba(15,23,42,0.16)]">
-                        {accounts.length ? accounts.map((user) => (
-                          <DropdownMenuItem
-                            key={user.id}
-                            onSelect={() => setActivityUserFilter(user.id)}
-                            className="cursor-pointer rounded-lg px-3 py-2 text-sm focus:bg-blue-50 focus:text-blue-700"
-                          >
-                            <span className="flex-1">{user.name}</span>
-                            {activityUserFilter === user.id && <Check aria-hidden="true" className="h-4 w-4 text-blue-600" />}
-                          </DropdownMenuItem>
-                        )) : (
-                          <div className="px-3 py-2 text-sm text-slate-400">No {role.toLowerCase()} accounts</div>
-                        )}
-                      </DropdownMenuSubContent>
-                    </DropdownMenuSub>
-                  ))}
+                <DropdownMenuContent align="start" className="z-[9999] w-[var(--radix-dropdown-menu-trigger-width)] min-w-0 rounded-[22px] border-blue-100 bg-white p-2 text-slate-700 shadow-[0_12px_30px_rgba(15,23,42,0.16)]">
+                  <DropdownMenuItem onSelect={() => setActivityUserFilter('All Users')} className={`justify-between rounded-2xl px-4 py-3 text-xs ${activityUserFilter === 'All Users' ? 'bg-blue-600 text-white focus:bg-blue-600 focus:text-white' : 'focus:bg-blue-50'}`}>All Users {activityUserFilter === 'All Users' && <Check className="h-4 w-4 text-white" />}</DropdownMenuItem>
+                  {activityRoleGroups.map(({role, accounts}) => <DropdownMenuSub key={role}>
+                    <DropdownMenuSubTrigger className="rounded-2xl px-4 py-3 text-xs focus:bg-blue-50 focus:text-blue-700">{role}</DropdownMenuSubTrigger>
+                    <DropdownMenuPortal><DropdownMenuSubContent className="z-[9999] min-w-52 rounded-[22px] border-blue-100 bg-white p-2 text-slate-700 shadow-[0_12px_30px_rgba(15,23,42,0.16)]">
+                      {accounts.length ? accounts.map(user => <DropdownMenuItem className={`rounded-2xl px-4 py-3 text-xs ${activityUserFilter === user.id ? 'bg-blue-600 text-white focus:bg-blue-600 focus:text-white' : 'focus:bg-blue-50'}`} key={user.id} onSelect={() => setActivityUserFilter(user.id)}>{user.name}{activityUserFilter === user.id && <Check className="ml-auto h-4 w-4 text-white" />}</DropdownMenuItem>) : <DropdownMenuItem disabled>No registered users</DropdownMenuItem>}
+                    </DropdownMenuSubContent></DropdownMenuPortal>
+                  </DropdownMenuSub>)}
                 </DropdownMenuContent>
               </DropdownMenu>
-              <label className="flex items-center gap-2">
-                <CalendarDays aria-hidden="true" className="h-4 w-4 text-blue-600" />
-                <span className="sr-only">Filter activity logs by date</span>
-                <input
-                  type="date"
-                  value={activityDateFilter}
-                  onChange={(event) => setActivityDateFilter(event.target.value)}
-                  aria-label="Filter activity logs by date"
-                  className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 outline-none focus:border-blue-300 focus:ring-2 focus:ring-blue-100"
-                />
-              </label>
-              {activityDateFilter && (
-                <button
-                  type="button"
-                  onClick={() => setActivityDateFilter('')}
-                  className="text-sm font-medium text-blue-700 hover:text-blue-900"
-                >
-                  Clear
-                </button>
-              )}
+              <div className="flex w-full items-center gap-2 sm:w-auto">
+                <div className="relative w-[190px] max-w-full shrink-0">
+                  <CalendarDays aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-blue-500" />
+                  <input type="date" ref={activityDateRef} min="1000-01-01" max="9999-12-31" aria-label="Filter activity logs by date"
+                    onChange={event => { if (event.currentTarget.value && event.currentTarget.validity.valid) setActivityDateFilter(event.currentTarget.value); }}
+                    onBlur={event => { if (!event.currentTarget.value) setActivityDateFilter(''); }}
+                    className="date-filter-input h-auto min-h-[46px] w-full rounded-2xl border border-slate-200 bg-slate-50 py-3 pl-9 pr-8 text-slate-700 outline-none focus:border-blue-300 focus:ring-2 focus:ring-blue-100 sm:w-[190px]" />
+                <DateCalendarButton inputRef={activityDateRef} value={activityDateFilter} onChange={setActivityDateFilter} label="Open activity date calendar" />
+              </div>
+                {activityDateFilter && <button type="button" onClick={() => { if (activityDateRef.current) activityDateRef.current.value = ''; setActivityDateFilter(''); }} className="shrink-0 text-sm font-medium text-blue-700 hover:text-blue-900">Clear</button>}
+              </div>
             </div>
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full">
+          <div className="max-w-full overflow-x-auto rounded-xl">
+            <table className="w-full border-separate border-spacing-0">
               <thead className="bg-gray-50 border-b border-gray-200">
                 <tr>
                   <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">User</th>
@@ -1094,15 +1065,15 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-600">{log.action}</td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-600">{log.timestamp}</td>
-                    <td className="px-6 py-4 text-sm text-gray-600">{log.details}</td>
+                    <td className="px-6 py-4 text-sm text-gray-600"><div className="line-clamp-2 max-w-xl [overflow-wrap:anywhere]">{log.details}</div></td>
                   </tr>
                 ))}
                 {filteredActivityLogs.length === 0 && (
                   <tr>
                     <td colSpan={4} className="px-6 py-10 text-center text-sm text-slate-500">
-                      {activityDateFilter || activityUserFilter !== 'All Users'
+                      {activityLoading ? 'Loading activity logs...' : activityError || (activityDateFilter || activityUserFilter !== 'All Users'
                         ? 'No activity logs match the selected filters.'
-                        : 'No activity logs available.'}
+                        : 'No activity logs available.')}
                     </td>
                   </tr>
                 )}
@@ -1114,13 +1085,12 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
 
       {/* Archived Users Tab */}
       {activeTab === 'archived' && (
-        <div className="bg-white rounded-b-lg shadow-lg p-6">
+        <div className="min-w-0 rounded-[22px] border border-slate-200 bg-white p-5 shadow-sm">
           <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <h2 className="text-xl font-bold text-[#0ea5e9]">Archived Records</h2>
             <div className="flex items-center gap-3">
-              <label htmlFor="archived-record-filter" className="text-sm font-medium text-slate-600">Filter</label>
               <Select value={archiveFilter} onValueChange={(value: 'users' | 'projects' | 'inspections' | 'maintenance') => setArchiveFilter(value)}>
-                <SelectTrigger id="archived-record-filter" className="w-full min-w-44 sm:w-52">
+                <SelectTrigger id="archived-record-filter" aria-label="Archived record type" className="w-36">
                   <SelectValue placeholder="Select record type" />
                 </SelectTrigger>
                 <SelectContent>
@@ -1132,8 +1102,8 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
               </Select>
             </div>
           </div>
-          <p className="mb-5 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">
-            Archived users, projects, inspections, and maintenance records are automatically permanently deleted 30 days after archiving. Restore anything you want to keep before then.
+          <p className="mb-5 text-center text-sm text-gray-500">
+            Archived records are kept for 30 days and then deleted automatically, with their files. Restore one before its deletion date to keep it.
           </p>
           {archiveFilter === 'users' && (
             <section>
@@ -1144,8 +1114,8 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
                   <p className="text-gray-500">No archived users</p>
                 </div>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full">
+                <div className="max-w-full overflow-x-auto rounded-xl">
+                  <table className="w-full border-separate border-spacing-0">
                     <thead className="bg-gray-50 border-b border-gray-200">
                       <tr>
                         <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Name</th>
@@ -1173,11 +1143,9 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
                           <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-600">{user.createdDate}</td>
                           <td className="px-6 py-4 whitespace-nowrap text-sm">
                             <div className="flex items-center gap-2">
-                              <button onClick={() => handleRestoreUser(user.id)} className="text-green-500 hover:text-green-700 px-3 py-1 rounded hover:bg-green-50 transition-colors">
-                                Restore
-                              </button>
-                              <button onClick={() => handleDeleteArchivedUser(user.id)} className="text-red-500 hover:text-red-700 p-1" aria-label={`Delete ${user.name}`}>
-                                <Trash2 className="w-4 h-4" />
+                              <button onClick={() => handleRestoreUser(user.id)} type="button" aria-label={`Restore ${user.name}`} title="Restore" className="inline-flex items-center rounded-lg p-2 text-green-700 hover:text-green-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-600"><RotateCcw className="h-4 w-4" aria-hidden="true" /></button>
+                              <button onClick={() => handleDeleteArchivedUser(user.id)} type="button" className="inline-flex items-center rounded-lg p-2 text-red-700 hover:text-red-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600" aria-label={`Delete permanently ${user.name}`} title="Delete permanently">
+                                <Trash2 className="w-4 h-4" aria-hidden="true" />
                               </button>
                             </div>
                           </td>
@@ -1193,27 +1161,29 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
           <div className="border-t border-slate-200 pt-6">
             <h2 className="mb-4 text-xl font-bold text-[#0ea5e9]">Archived Project Records ({archivedRecords.length})</h2>
             {archivedRecords.length === 0 ? (
-              <p className="py-8 text-center text-gray-500">No archived project records</p>
+              <div className="py-12 text-center"><Archive className="mx-auto mb-4 h-12 w-12 text-gray-300" aria-hidden="true" /><p className="text-gray-500">No archived project records</p></div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full">
+              <div className="max-w-full overflow-x-auto rounded-xl">
+                <table className="w-full border-separate border-spacing-0">
                   <thead className="bg-gray-50 border-b border-gray-200">
                     <tr>
-                      <th className="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">Project</th>
+                      <th className="w-48 max-w-48 px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">Project</th>
                       <th className="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">Category</th>
                       <th className="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">Location</th>
+                      <th className="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">Deletes</th>
                       <th className="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-200 bg-white">
                     {archivedRecords.map((record) => (
                       <tr key={record.id}>
-                        <td className="px-6 py-4 text-sm font-medium text-slate-700">{record.projectName || record.roadName || record.name || 'Unnamed project'}</td>
+                        <td className="w-48 max-w-48 break-words px-4 py-4 text-sm font-medium text-slate-700">{record.projectName || record.roadName || record.name || 'Unnamed project'}</td>
                         <td className="px-6 py-4 text-sm text-gray-600">{record.projectCategory || '—'}</td>
                         <td className="px-6 py-4 text-sm text-gray-600">{record.location || '—'}</td>
+                        <td className="px-6 py-4 text-sm text-gray-600">{purgeScheduleLabel(record.archivedAt) || '—'}</td>
                         <td className="px-6 py-4 text-sm">
-                          <button onClick={() => handleRestoreRecord(record.id)} className="mr-3 text-green-600 hover:text-green-800">Restore</button>
-                          <button onClick={() => handleDeleteRecord(record.id)} className="text-red-600 hover:text-red-800">Delete permanently</button>
+                          <button onClick={() => handleRestoreRecord(record.id)} type="button" aria-label={`Restore ${record.projectName || record.localRoadName || record.name || 'record'}`} title="Restore" className="mr-2 inline-flex items-center rounded-lg p-2 text-green-700 hover:text-green-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-600"><RotateCcw className="h-4 w-4" aria-hidden="true" /></button>
+                          <button onClick={() => confirmDeleteArchivedRecord('project', record)} type="button" aria-label={`Delete permanently ${record.projectName || record.localRoadName || record.name || 'record'}`} title="Delete permanently" className="inline-flex items-center rounded-lg p-2 text-red-700 hover:text-red-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"><Trash2 className="h-4 w-4" aria-hidden="true" /></button>
                         </td>
                       </tr>
                     ))}
@@ -1226,13 +1196,14 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
           {archiveFilter === 'inspections' && (
             <section className="border-t border-slate-200 pt-6">
               <h2 className="mb-4 text-xl font-bold text-[#0ea5e9]">Archived Inspections ({archivedInspections.length})</h2>
-              {archivedInspections.length === 0 ? <p className="py-6 text-center text-gray-500">No archived inspections</p> : (
-                <div className="overflow-x-auto">
-                  <table className="w-full">
+              {archivedInspections.length === 0 ? <div className="py-12 text-center"><Archive className="mx-auto mb-4 h-12 w-12 text-gray-300" aria-hidden="true" /><p className="text-gray-500">No archived inspections</p></div> : (
+                <div className="max-w-full overflow-x-auto rounded-xl">
+                  <table className="w-full border-separate border-spacing-0">
                     <thead className="border-b border-gray-200 bg-gray-50">
                       <tr>
-                        <th className="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">Project</th>
+                        <th className="w-48 max-w-48 px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">Project</th>
                         <th className="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">Inspection Date</th>
+                        <th className="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">Deletes</th>
                         <th className="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">Actions</th>
                       </tr>
                     </thead>
@@ -1241,9 +1212,10 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
                         <tr key={record.id}>
                           <td className="px-6 py-4 text-sm font-medium text-slate-700">{record.projectName || record.localRoadName || record.roadName || record.name || 'Unnamed project'}</td>
                           <td className="px-6 py-4 text-sm text-gray-600">{record.date || '—'}</td>
+                          <td className="px-6 py-4 text-sm text-gray-600">{purgeScheduleLabel(record.archivedAt) || '—'}</td>
                           <td className="px-6 py-4 text-sm">
-                            <button onClick={async () => { await fetch('/api/inspections', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: record.id, action: 'restore' }) }); await refreshArchivedRecords(); window.dispatchEvent(new Event('local-road-records-changed')); }} className="mr-3 text-green-600 hover:text-green-800">Restore</button>
-                            <button onClick={async () => { await fetch(`/api/inspections?id=${encodeURIComponent(record.id)}&permanent=true`, { method: 'DELETE' }); await refreshArchivedRecords(); }} className="text-red-600 hover:text-red-800">Delete permanently</button>
+                            <button onClick={async () => { await fetch('/api/inspections', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: record.id, action: 'restore' }) }); await refreshArchivedRecords(); window.dispatchEvent(new Event('local-road-records-changed')); }} type="button" aria-label={`Restore ${record.projectName || record.localRoadName || record.name || 'record'}`} title="Restore" className="mr-2 inline-flex items-center rounded-lg p-2 text-green-700 hover:text-green-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-600"><RotateCcw className="h-4 w-4" aria-hidden="true" /></button>
+                            <button onClick={() => confirmDeleteArchivedRecord('inspection', record)} type="button" aria-label={`Delete permanently ${record.projectName || record.localRoadName || record.name || 'record'}`} title="Delete permanently" className="inline-flex items-center rounded-lg p-2 text-red-700 hover:text-red-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"><Trash2 className="h-4 w-4" aria-hidden="true" /></button>
                           </td>
                         </tr>
                       ))}
@@ -1256,15 +1228,16 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
           {archiveFilter === 'maintenance' && (
             <section className="border-t border-slate-200 pt-6">
               <h2 className="mb-4 text-xl font-bold text-[#0ea5e9]">Archived Maintenance ({archivedMaintenance.length})</h2>
-              {archivedMaintenance.length === 0 ? <p className="py-6 text-center text-gray-500">No archived maintenance records</p> : (
-                <div className="overflow-x-auto">
-                  <table className="w-full">
+              {archivedMaintenance.length === 0 ? <div className="py-12 text-center"><Archive className="mx-auto mb-4 h-12 w-12 text-gray-300" aria-hidden="true" /><p className="text-gray-500">No archived maintenance records</p></div> : (
+                <div className="max-w-full overflow-x-auto rounded-xl">
+                  <table className="w-full border-separate border-spacing-0">
                     <thead className="border-b border-gray-200 bg-gray-50">
                       <tr>
-                        <th className="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">Project</th>
+                        <th className="w-48 max-w-48 px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">Project</th>
                         <th className="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">Scheduled Date</th>
                         <th className="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">Completed Date</th>
                         <th className="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">Status</th>
+                        <th className="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">Deletes</th>
                         <th className="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">Actions</th>
                       </tr>
                     </thead>
@@ -1275,9 +1248,10 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
                           <td className="px-6 py-4 text-sm text-gray-600">{record.scheduledDate || '—'}</td>
                           <td className="px-6 py-4 text-sm text-gray-600">{record.completedDate || '—'}</td>
                           <td className="px-6 py-4 text-sm text-gray-600">{record.status || '—'}</td>
+                          <td className="px-6 py-4 text-sm text-gray-600">{purgeScheduleLabel(record.archivedAt) || '—'}</td>
                           <td className="px-6 py-4 text-sm">
-                            <button onClick={async () => { await fetch('/api/maintenance', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: record.id, action: 'restore' }) }); await refreshArchivedRecords(); window.dispatchEvent(new Event('local-road-records-changed')); }} className="mr-3 text-green-600 hover:text-green-800">Restore</button>
-                            <button onClick={async () => { await fetch('/api/maintenance?permanent=true', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: record.id }) }); await refreshArchivedRecords(); }} className="text-red-600 hover:text-red-800">Delete permanently</button>
+                            <button onClick={async () => { await fetch('/api/maintenance', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: record.id, action: 'restore' }) }); await refreshArchivedRecords(); window.dispatchEvent(new Event('local-road-records-changed')); }} type="button" aria-label={`Restore ${record.projectName || record.localRoadName || record.name || 'record'}`} title="Restore" className="mr-2 inline-flex items-center rounded-lg p-2 text-green-700 hover:text-green-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-600"><RotateCcw className="h-4 w-4" aria-hidden="true" /></button>
+                            <button onClick={() => confirmDeleteArchivedRecord('maintenance', record)} type="button" aria-label={`Delete permanently ${record.projectName || record.localRoadName || record.name || 'record'}`} title="Delete permanently" className="inline-flex items-center rounded-lg p-2 text-red-700 hover:text-red-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"><Trash2 className="h-4 w-4" aria-hidden="true" /></button>
                           </td>
                         </tr>
                       ))}
@@ -1331,6 +1305,8 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
                   onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                   className="h-10 w-full rounded-md border border-slate-300 bg-white px-4 py-2 text-sm text-slate-700 outline-none placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
                 />
+                {/* @mine — the handle is derived from this name and must be unique. */}
+                <p className="mt-1 text-xs text-slate-500">The username is this name in lower case, and must be unique across accounts.</p>
               </div>
 
               <div className="sm:col-span-2">
@@ -1362,20 +1338,29 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
                     {showUserPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
                 </div>
+                {!editingUser && <p className="mt-1 text-xs text-slate-500">Password must be between 8 and 64 characters.</p>}
+                {editingUser && (
+                  // @mine — editing used to ignore this field entirely; the server now
+                  // writes it to auth.users, so say so (and that blank keeps the old one).
+                  <p className="mt-1 text-xs text-slate-500">
+                    Leave blank to keep the current password. A new password must be between 8 and 64 characters.
+                  </p>
+                )}
               </div>
 
               <div className="sm:col-span-2">
                 <label className="mb-1 block text-sm font-semibold text-slate-600">Role</label>
                 <Select
+                  disabled={Boolean(editingUser && editingUser.email.toLowerCase() === currentUserEmail.toLowerCase())}
                   value={formData.role}
                   onValueChange={(value) => setFormData({ ...formData, role: value as UserData['role'] })}
                 >
-                  <SelectTrigger aria-label="Role" className="h-10 rounded-md border-slate-300 px-4 text-sm text-slate-700">
+                  <SelectTrigger aria-label="Role" className="user-account-select h-10 w-full rounded-md border-slate-300 bg-white px-4 py-2 text-sm text-slate-700 shadow-none">
                     <SelectValue placeholder="Select role" />
                   </SelectTrigger>
                   <SelectContent>
-                    {AVAILABLE_ROLES.map((role) => (
-                      <SelectItem key={role} value={role}>
+                    {AVAILABLE_ROLES.filter(role => editingUser || role !== 'Head Engineer').map((role) => (
+                      <SelectItem key={role} value={role} disabled={role !== 'Staff - Inspector' && users.some(user => getRoleDisplayName(user.role) === role && user.id !== editingUser?.id)}>
                       {role}
                       </SelectItem>
                     ))}
@@ -1389,12 +1374,12 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
                   value={formData.status}
                   onValueChange={(value) => setFormData({ ...formData, status: value as UserData['status'] })}
                 >
-                  <SelectTrigger aria-label="Status" className="h-10 rounded-md border-slate-300 px-4 text-sm text-slate-700">
+                  <SelectTrigger aria-label="Status" className="user-account-select h-10 w-full rounded-md border-slate-300 bg-white px-4 py-2 text-sm text-slate-700 shadow-none">
                     <SelectValue placeholder="Select status" />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="Active">Active (Login Enabled)</SelectItem>
-                    <SelectItem value="Locked">Locked (Pending Approval)</SelectItem>
+                    {editingUser?.role !== 'Head Engineer' && <SelectItem value="Locked">Locked (Pending Approval)</SelectItem>}
                   </SelectContent>
                 </Select>
               </div>
@@ -1410,9 +1395,10 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
               </button>
               <button
                 onClick={editingUser ? handleSaveEdit : handleAddUser}
+                disabled={savingUser}
                 className="h-10 flex-1 rounded-2xl bg-blue-600 text-sm font-bold text-white shadow-sm transition-colors hover:bg-blue-700"
               >
-                {editingUser ? 'Save Changes' : 'Create Account'}
+                {savingUser ? (editingUser ? 'Updating...' : 'Saving...') : (editingUser ? 'Save Changes' : 'Create Account')}
               </button>
             </div>
           </div>
@@ -1442,6 +1428,17 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
               <p className="text-xs leading-relaxed text-slate-500">
                 The master token enables emergency administrative recovery and role-override privileges for the Office of the Municipal Engineer.
               </p>
+              {masterCodeConfigured === false && (
+                <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800">
+                  No master code has been set yet. Leave <strong>Current Master Password</strong> blank and choose one now —
+                  it is what unlocks a locked account from the login screen.
+                </p>
+              )}
+              {masterCodeConfigured === true && (
+                <p className="text-xs leading-relaxed text-slate-500">
+                  A master code is already set. Enter it below to replace it.
+                </p>
+              )}
               <div className="space-y-1">
                 <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700">Current Master Password</label>
                 <input
@@ -1449,7 +1446,7 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
                   value={passwordForm.currentPassword}
                   onChange={(e) => setPasswordForm({ ...passwordForm, currentPassword: e.target.value })}
                   className="h-10 w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2 text-xs font-mono text-slate-900 outline-none placeholder:text-slate-400 focus:ring-2 focus:ring-blue-600"
-                  placeholder="Enter current token (e.g. MABINI-2026)"
+                  placeholder={masterCodeConfigured === false ? "Not set yet — leave blank" : "Enter current master code"}
                 />
               </div>
 
@@ -1460,7 +1457,7 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
                   value={passwordForm.newPassword}
                   onChange={(e) => setPasswordForm({ ...passwordForm, newPassword: e.target.value })}
                   className="h-10 w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2 text-xs font-mono text-slate-900 outline-none placeholder:text-slate-400 focus:ring-2 focus:ring-blue-600"
-                  placeholder="Min 6 alphanumeric characters"
+                  placeholder="At least 8 characters"
                 />
               </div>
 
@@ -1486,9 +1483,10 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
               <button
                   type="button"
                   onClick={handlePasswordUpdate}
+                  disabled={savingPassword}
                   className="flex h-10 flex-1 items-center justify-center rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition-colors hover:bg-slate-800"
               >
-                  Update Master Password
+                  {savingPassword ? 'Updating...' : 'Update Master Password'}
               </button>
               </div>
             </div>
@@ -1541,7 +1539,7 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
                     }`}
                   >
                     {dialog.title === 'Archive User' ? 'Archive' :
-                      dialog.title === 'Delete Archived User' ? 'Delete' :
+                      dialog.title.startsWith('Delete Archived ') ? 'Delete' :
                         dialog.title === 'Confirm Unlock' ? 'Unlock' : 'Confirm'}
                   </button>
                 </>

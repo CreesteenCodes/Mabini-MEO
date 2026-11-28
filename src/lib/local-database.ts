@@ -314,10 +314,14 @@ export function syncAnnualFollowUps(today = new Date()): void {
           roadChanged = true;
         }
 
-        if (!validationEntries.some((entry) => entry.year === year)) {
+        const validationDueDate = new Date(anniversaryDate);
+        // @mine — 30 days before every anniversary, the first included (WORKFLOW-DECISIONS Q15).
+        validationDueDate.setUTCDate(validationDueDate.getUTCDate() - 30);
+        const validationDueDateText = formatDateOnly(validationDueDate);
+        if (validationDueDateText <= todayText && !validationEntries.some((entry) => entry.year === year)) {
           validationEntries.push({
             year,
-            dueDate: dueDateText,
+            dueDate: validationDueDateText,
             result: 'Pending',
             remarks: '',
           });
