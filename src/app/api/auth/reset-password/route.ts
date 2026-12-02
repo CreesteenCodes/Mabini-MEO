@@ -3,6 +3,7 @@
 // reset page) or a PKCE ?code= value, then sets the new password.
 import { NextResponse } from 'next/server';
 import { createAdminClient, createAnonClient } from '@/lib/supabase';
+import { validateUserPassword } from '@/lib/password-policy';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -26,12 +27,8 @@ export async function POST(request: Request) {
       { status: 400 },
     );
   }
-  if (nextPassword.length < 8 || nextPassword.length > 64) {
-    return NextResponse.json(
-      { message: 'Password must be between 8 and 64 characters.' },
-      { status: 400 },
-    );
-  }
+  const passwordError = validateUserPassword(nextPassword);
+  if (passwordError) return NextResponse.json({ message: passwordError }, { status: 400 });
 
   try {
     // @mine — the previous version passed the recovery JWT as a global header and

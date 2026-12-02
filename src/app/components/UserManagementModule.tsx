@@ -6,6 +6,7 @@ import { DateCalendarButton, StyledFilterSelect } from './FilterControls';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 // @mine — step 8: the 30-day archive retention, shown per archived record.
 import { purgeScheduleLabel } from '@/lib/retention';
+import { passwordRequirements, validateUserPassword } from '@/lib/password-policy';
 
 interface UserData {
   id: string;
@@ -377,7 +378,8 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
       return;
     }
 
-    if (formData.password.length < 8 || formData.password.length > 64) { setDialog({ isOpen: true, type: 'error', title: 'Validation Error', message: 'Password must be between 8 and 64 characters.' }); return; }
+    const passwordError = validateUserPassword(formData.password);
+    if (passwordError) { setDialog({ isOpen: true, type: 'error', title: 'Validation Error', message: passwordError }); return; }
     setSavingUser(true);
     fetch('/api/auth/status', {
       method: 'POST',
@@ -420,7 +422,8 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
 
   const handleSaveEdit = async () => {
     if (!editingUser || savingUser) return;
-    if (formData.password && (formData.password.length < 8 || formData.password.length > 64)) { setDialog({ isOpen: true, type: 'error', title: 'Validation Error', message: 'Password must be between 8 and 64 characters.' }); return; }
+    const passwordError = formData.password ? validateUserPassword(formData.password) : null;
+    if (passwordError) { setDialog({ isOpen: true, type: 'error', title: 'Validation Error', message: passwordError }); return; }
     setSavingUser(true);
 
     try {
@@ -1338,12 +1341,12 @@ export function UserManagementModule({ currentUserEmail }: { currentUserEmail: s
                     {showUserPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
                 </div>
-                {!editingUser && <p className="mt-1 text-xs text-slate-500">Password must be between 8 and 64 characters.</p>}
+                {!editingUser && <p className="mt-1 text-xs text-slate-500">{passwordRequirements}</p>}
                 {editingUser && (
                   // @mine — editing used to ignore this field entirely; the server now
                   // writes it to auth.users, so say so (and that blank keeps the old one).
                   <p className="mt-1 text-xs text-slate-500">
-                    Leave blank to keep the current password. A new password must be between 8 and 64 characters.
+                    Leave blank to keep the current password. {passwordRequirements}
                   </p>
                 )}
               </div>

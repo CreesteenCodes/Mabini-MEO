@@ -28,6 +28,35 @@ export function LoginPage({ onLogin }: LoginPageProps) {
   const [showPassword, setShowPassword] = useState(false);
   const [lockSeconds, setLockSeconds] = useState(0);
   const [showUnlock, setShowUnlock] = useState(false);
+  const [masterLockSeconds, setMasterLockSeconds] = useState(0);
+  const [masterStatusAvailable, setMasterStatusAvailable] = useState(false);
+  const masterLockExpiresAt = useRef(0);
+
+  useEffect(() => {
+    let active = true;
+    const key = username.trim().toLowerCase();
+    masterLockExpiresAt.current = 0;
+    setMasterLockSeconds(0);
+    setMasterStatusAvailable(false);
+    if (!key) return;
+    const check = async () => {
+      try {
+        const response = await fetch(`/api/auth/master-lock-status?username=${encodeURIComponent(key)}`, { cache: 'no-store' });
+        if (!response.ok) throw new Error('Master lock status unavailable');
+        const payload = await response.json();
+        if (!active) return;
+        const seconds = payload.locked ? Math.max(0, Number(payload.retryAfterSeconds) || 0) : 0;
+        masterLockExpiresAt.current = Date.now() + seconds * 1000;
+        setMasterLockSeconds(seconds);
+        setMasterStatusAvailable(true);
+      } catch { if (active) setMasterStatusAvailable(false); }
+    };
+    void check();
+    const poll = window.setInterval(check, 15000);
+    const timer = window.setInterval(() => setMasterLockSeconds(Math.max(0, Math.ceil((masterLockExpiresAt.current - Date.now()) / 1000))), 1000);
+    window.addEventListener('focus', check);
+    return () => { active = false; window.clearInterval(poll); window.clearInterval(timer); window.removeEventListener('focus', check); };
+  }, [username.trim().toLowerCase()]);
   const [masterCode, setMasterCode] = useState('');
   const [unlockError, setUnlockError] = useState('');
   const [unlockMsg, setUnlockMsg] = useState('');
@@ -81,6 +110,7 @@ export function LoginPage({ onLogin }: LoginPageProps) {
           throw new Error(`Lock status request failed with status ${response.status}.`);
         }
         const payload = await response.json();
+        if (controller.signal.aborted) return;
         const retryAfterSeconds = payload?.locked?.[key];
 
         if (typeof retryAfterSeconds === 'number' && retryAfterSeconds > 0) {
@@ -161,6 +191,7 @@ export function LoginPage({ onLogin }: LoginPageProps) {
     event.preventDefault();
     setUnlockError('');
     setUnlockMsg('');
+    if (!masterStatusAvailable || masterLockSeconds > 0 || lockSeconds <= 0 || lockoutUsername.current !== username.trim().toLowerCase()) return;
 
     if (!username.trim()) {
       setUnlockError('Enter the username you want to unlock.');
@@ -180,6 +211,12 @@ export function LoginPage({ onLogin }: LoginPageProps) {
       const payload = await response.json();
 
       if (!response.ok) {
+        if (payload?.locked && Number(payload.retryAfterSeconds) > 0) {
+          const seconds = Number(payload.retryAfterSeconds);
+          masterLockExpiresAt.current = Date.now() + seconds * 1000;
+          setMasterLockSeconds(seconds);
+          setMasterCode('');
+        }
         setUnlockError(payload?.message || 'Failed to unlock account.');
         return;
       }
@@ -377,16 +414,18 @@ export function LoginPage({ onLogin }: LoginPageProps) {
                 <div className="flex justify-center pt-0.5 text-xs">
                   <button
                     type="button"
+                    disabled={!masterStatusAvailable || masterLockSeconds > 0 || lockSeconds <= 0 || lockoutUsername.current !== username.trim().toLowerCase()}
                     onClick={() => {
                       setUnlockError('');
                       setUnlockMsg('');
                       setShowUnlock(true);
                       setShowReset(false);
                     }}
-                    className="inline-flex items-center gap-2 font-semibold text-blue-100/80 transition hover:text-white focus:outline-none focus:underline"
+                    className="inline-flex items-center gap-2 font-semibold text-blue-100/80 transition hover:text-white focus:outline-none focus:underline disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
                     Account locked? Unlock with master code
+                    {masterLockSeconds > 0 && <span>· Master code locked ({formatLockTime(masterLockSeconds)})</span>}
                   </button>
                 </div>
                 <div className="flex justify-center text-xs">
@@ -481,7 +520,8 @@ export function LoginPage({ onLogin }: LoginPageProps) {
             </div>
 
             <form onSubmit={handleUnlock} className="space-y-4">
-              {unlockError && (
+              {masterLockSeconds > 0 && <p role="status" className="rounded-xl border border-amber-200/30 bg-amber-950/25 p-3 text-sm text-amber-100">Master code locked. Try again in {formatLockTime(masterLockSeconds)}.</p>}
+              {unlockError && masterLockSeconds === 0 && (
                 <div role="alert" className="flex items-start gap-2 rounded-xl border border-red-200/25 bg-red-950/25 p-3 text-sm text-red-100">
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                   <p>{unlockError}</p>
@@ -494,7 +534,16 @@ export function LoginPage({ onLogin }: LoginPageProps) {
                   <input
                     id="unlock-username"
                     value={username}
-                    onChange={(event) => setUsername(event.target.value)}
+                    onChange={(event) => {
+                      const nextUsername = event.target.value;
+                      setUsername(nextUsername);
+                      if (lockoutUsername.current !== nextUsername.trim().toLowerCase()) {
+                        lockoutUsername.current = null;
+                        lockoutExpiresAt.current = null;
+                        setLockSeconds(0);
+                        setError('');
+                      }
+                    }}
                     autoComplete="username"
                     className="h-11 w-full rounded-xl border border-white/80 bg-white pl-10 pr-3 text-sm text-slate-800 outline-none focus:ring-4 focus:ring-blue-300/25"
                     placeholder="Account username"
@@ -526,7 +575,8 @@ export function LoginPage({ onLogin }: LoginPageProps) {
                 </button>
                 <button
                   type="submit"
-                  className="h-11 flex-1 rounded-xl bg-gradient-to-r from-blue-500 to-indigo-500 text-sm font-bold text-white shadow-lg shadow-blue-950/20 transition hover:brightness-110 focus:outline-none focus:ring-2 focus:ring-blue-200"
+                  disabled={!masterStatusAvailable || masterLockSeconds > 0 || lockSeconds <= 0 || lockoutUsername.current !== username.trim().toLowerCase()}
+                  className="disabled:cursor-not-allowed disabled:opacity-50 h-11 flex-1 rounded-xl bg-gradient-to-r from-blue-500 to-indigo-500 text-sm font-bold text-white shadow-lg shadow-blue-950/20 transition hover:brightness-110 focus:outline-none focus:ring-2 focus:ring-blue-200"
                 >
                   Unlock account
                 </button>
