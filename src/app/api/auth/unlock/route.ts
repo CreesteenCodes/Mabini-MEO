@@ -7,6 +7,7 @@ import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase';
 import { requireAuth, withRefresh } from '@/lib/api';
 import { addActivityLog } from '@/lib/supabase-data';
+import { masterCodeAccountKey } from '@/lib/master-code-account';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -18,13 +19,13 @@ const HEAD = 'head_engineer';
 function lockResponse(seconds: number) {
   return NextResponse.json({ message: `Master code locked after too many failed attempts. Try again in ${Math.ceil(seconds / 60)} minute(s).`, locked: true, retryAfterSeconds: seconds }, { status: 423 });
 }
-async function masterStatus(admin: ReturnType<typeof createAdminClient>) {
-  const { data, error } = await admin.rpc('master_code_lock_status');
+async function masterStatus(admin: ReturnType<typeof createAdminClient>, identifier: string) {
+  const { data, error } = await admin.rpc('master_code_account_lock_status', { p_identifier: identifier });
   if (error || !data || typeof data.locked !== 'boolean') throw new Error('Master code lock status unavailable');
   return data as { locked: boolean; retry_after_seconds: number };
 }
-async function attemptCode(admin: ReturnType<typeof createAdminClient>, code: string) {
-  const { data, error } = await admin.rpc('attempt_master_code', { p_code: code });
+async function attemptCode(admin: ReturnType<typeof createAdminClient>, identifier: string, code: string) {
+  const { data, error } = await admin.rpc('attempt_master_code_for_account', { p_identifier: identifier, p_code: code });
   if (error || !data || typeof data.valid !== 'boolean' || typeof data.locked !== 'boolean') throw new Error('Master code verification unavailable');
   return data as { valid: boolean; locked: boolean; retry_after_seconds: number; attempts_remaining?: number };
 }
@@ -63,8 +64,13 @@ export async function POST(request: Request) {
   if (!identifier) return NextResponse.json({ message: 'Username is required.' }, { status: 400 });
   const key = identifier.toLowerCase();
   const admin = createAdminClient();
+  let accountKey: string | null;
+  try { accountKey = await masterCodeAccountKey(admin, key); } catch {
+    return NextResponse.json({ message: 'Unable to check account status.' }, { status: 503 });
+  }
+  if (!accountKey) return NextResponse.json({ message: 'Account is not currently locked.' }, { status: 400 });
   try {
-    const status = await masterStatus(admin);
+    const status = await masterStatus(admin, accountKey);
     if (status.locked) return lockResponse(status.retry_after_seconds);
   } catch {
     return NextResponse.json({ message: 'Unable to check master code lockout. Try again later.' }, { status: 503 });
@@ -72,6 +78,13 @@ export async function POST(request: Request) {
 
   const auth = await requireAuth(request);
   const byAdmin = auth?.profile.roleDb === HEAD;
+  // Anonymous attempts must target an actually locked login identifier; this
+  // prevents generating unlimited counters with arbitrary invented usernames.
+  if (!byAdmin) {
+    const { data: rows, error } = await admin.rpc('is_login_locked', { p_identifier: key });
+    if (error) return NextResponse.json({ message: 'Unable to check account lock status.' }, { status: 503 });
+    if (!(Array.isArray(rows) ? rows[0] : rows)?.locked) return NextResponse.json({ message: 'Account is not currently locked.' }, { status: 400 });
+  }
   let byMasterCode = false;
   const provided = String(masterCode ?? '').trim();
   if (provided) {
@@ -90,7 +103,7 @@ export async function POST(request: Request) {
       );
     }
     try {
-      const attempt = await attemptCode(admin, provided);
+      const attempt = await attemptCode(admin, accountKey, provided);
       if (attempt.locked) return lockResponse(attempt.retry_after_seconds);
       if (!attempt.valid) return NextResponse.json({ message: `Invalid master unlock code. ${attempt.attempts_remaining ?? 0} attempt(s) remaining.`, requiresMaster: true, masterCodeConfigured: true }, { status: 401 });
       byMasterCode = true;
@@ -137,8 +150,13 @@ export async function PATCH(request: Request) {
   }
 
   const admin = createAdminClient();
+  let key: string | null;
+  try { key = await masterCodeAccountKey(admin, auth.profile.username); } catch {
+    return NextResponse.json({ message: 'Unable to check account status.' }, { status: 503 });
+  }
+  if (!key) return NextResponse.json({ message: 'Unable to check account status.' }, { status: 503 });
   try {
-    const status = await masterStatus(admin);
+    const status = await masterStatus(admin, key);
     if (status.locked) return lockResponse(status.retry_after_seconds);
   } catch {
     return NextResponse.json({ message: 'Unable to check master code lockout. Try again later.' }, { status: 503 });
@@ -148,7 +166,7 @@ export async function PATCH(request: Request) {
 
   if (!firstTime) {
     try {
-      const attempt = await attemptCode(admin, currentValue);
+      const attempt = await attemptCode(admin, key, currentValue);
       if (attempt.locked) return lockResponse(attempt.retry_after_seconds);
       if (!attempt.valid) return NextResponse.json({ message: `Current master password is incorrect. ${attempt.attempts_remaining ?? 0} attempt(s) remaining.` }, { status: 401 });
     } catch {

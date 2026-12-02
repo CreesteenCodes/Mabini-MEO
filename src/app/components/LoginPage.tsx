@@ -34,9 +34,14 @@ export function LoginPage({ onLogin }: LoginPageProps) {
 
   useEffect(() => {
     let active = true;
+    const key = username.trim().toLowerCase();
+    masterLockExpiresAt.current = 0;
+    setMasterLockSeconds(0);
+    setMasterStatusAvailable(false);
+    if (!key) return;
     const check = async () => {
       try {
-        const response = await fetch('/api/auth/master-lock-status', { cache: 'no-store' });
+        const response = await fetch(`/api/auth/master-lock-status?username=${encodeURIComponent(key)}`, { cache: 'no-store' });
         if (!response.ok) throw new Error('Master lock status unavailable');
         const payload = await response.json();
         if (!active) return;
@@ -51,7 +56,7 @@ export function LoginPage({ onLogin }: LoginPageProps) {
     const timer = window.setInterval(() => setMasterLockSeconds(Math.max(0, Math.ceil((masterLockExpiresAt.current - Date.now()) / 1000))), 1000);
     window.addEventListener('focus', check);
     return () => { active = false; window.clearInterval(poll); window.clearInterval(timer); window.removeEventListener('focus', check); };
-  }, []);
+  }, [username.trim().toLowerCase()]);
   const [masterCode, setMasterCode] = useState('');
   const [unlockError, setUnlockError] = useState('');
   const [unlockMsg, setUnlockMsg] = useState('');
@@ -529,7 +534,16 @@ export function LoginPage({ onLogin }: LoginPageProps) {
                   <input
                     id="unlock-username"
                     value={username}
-                    onChange={(event) => setUsername(event.target.value)}
+                    onChange={(event) => {
+                      const nextUsername = event.target.value;
+                      setUsername(nextUsername);
+                      if (lockoutUsername.current !== nextUsername.trim().toLowerCase()) {
+                        lockoutUsername.current = null;
+                        lockoutExpiresAt.current = null;
+                        setLockSeconds(0);
+                        setError('');
+                      }
+                    }}
                     autoComplete="username"
                     className="h-11 w-full rounded-xl border border-white/80 bg-white pl-10 pr-3 text-sm text-slate-800 outline-none focus:ring-4 focus:ring-blue-300/25"
                     placeholder="Account username"
