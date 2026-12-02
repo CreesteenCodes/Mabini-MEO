@@ -418,7 +418,8 @@ export function LoginPage({ onLogin }: LoginPageProps) {
                     className="inline-flex items-center gap-2 font-semibold text-blue-100/80 transition hover:text-white focus:outline-none focus:underline disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    {masterLockSeconds > 0 ? `Master code locked · ${formatLockTime(masterLockSeconds)}` : !masterStatusAvailable ? 'Checking unlock availability…' : 'Account locked? Unlock with master code'}
+                    Account locked? Unlock with master code
+                    {masterLockSeconds > 0 && <span>· Master code locked ({formatLockTime(masterLockSeconds)})</span>}
                   </button>
                 </div>
                 <div className="flex justify-center text-xs">
