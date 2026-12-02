@@ -11,6 +11,7 @@ function load(relative, mocks) {
   mod._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText, filename);
   return mod.exports;
 }
+const policy = load('src/lib/password-policy.ts', {});
 const response = { NextResponse: { json: (body, init) => ({body, status:init?.status || 200}) } };
 const request = body => ({ json: async () => body });
 let written = [];
@@ -20,13 +21,13 @@ const admin = {
 };
 const api = {requireRole:async()=>({auth:{admin,userId:'head',profile:{username:'head'}}}),withRefresh:x=>x};
 const supabase = {toDbRole:()=> 'encoder',createAnonClient:()=>({auth:{getUser:async()=>({data:{user:{id:'u'}}})}}),createAdminClient:()=>admin};
-const account = load('src/app/api/auth/status/route.ts', {'next/server':response,'@/lib/api':api,'@/lib/supabase':supabase,'@/lib/supabase-data':{addActivityLog:async()=>{},mapProfile:()=>({})}});
-const reset = load('src/app/api/auth/reset-password/route.ts', {'next/server':response,'@/lib/supabase':supabase});
+const account = load('src/app/api/auth/status/route.ts', {'next/server':response,'@/lib/password-policy':policy,'@/lib/api':api,'@/lib/supabase':supabase,'@/lib/supabase-data':{addActivityLog:async()=>{},mapProfile:()=>({})}});
+const reset = load('src/app/api/auth/reset-password/route.ts', {'next/server':response,'@/lib/password-policy':policy,'@/lib/supabase':supabase});
 
 test('new accounts and reset links enforce 8 through 64 characters on the server', async () => {
   for (const length of [7,8,64,65]) {
     written=[];
-    const password='a'.repeat(length);
+    const password='a'.repeat(length - 1)+'!';
     const created=await account.POST(request({name:'Alice',email:'a@example.test',role:'Staff - Encoder',status:'Active',password}));
     assert.equal(created.status, length >= 8 && length <=64 ? 201 : 400);
     if (created.status===400) assert.match(created.body.message,/between 8 and 64/);
@@ -45,4 +46,25 @@ test('editing an account rejects a password outside the limits', async () => {
     const result=await account.PATCH(request({id:'u',name:'Alice',username:'alice',email:'a@example.test',role:'Staff - Encoder',status:'Active',password:'x'.repeat(length)}));
     assert.equal(result.status,400); assert.match(result.body.message,/between 8 and 64/); assert.equal(written.length,0);
   }
+});
+
+
+test('account creation, edits and both recovery paths reject passwords without special characters', async () => {
+  for (const password of ['abcdefgh', '12345678', 'pass word', 'abcé1234']) {
+    written=[];
+    const created=await account.POST(request({name:'Alice',email:'a@example.test',role:'Staff - Encoder',status:'Active',password}));
+    assert.equal(created.status,400); assert.match(created.body.message,/special character/);
+    const edited=await account.PATCH(request({id:'u',name:'Alice',username:'alice',email:'a@example.test',role:'Staff - Encoder',status:'Active',password}));
+    assert.equal(edited.status,400); assert.match(edited.body.message,/special character/);
+    for (const recovery of [{token:'valid'}, {code:'valid'}]) {
+      const result=await reset.POST(request({...recovery,password}));
+      assert.equal(result.status,400); assert.match(result.body.message,/special character/);
+    }
+    assert.equal(written.length,0);
+  }
+});
+test('special characters do not require a specific case, letter, or number', () => {
+  for (const password of ['1234567!', 'abcdefg_', 'ABCDEFG$', 'pass word!', '安全な文字列の鍵!']) assert.equal(policy.validateUserPassword(password), null);
+  assert.match(policy.validateUserPassword('letters12'), /special character/);
+  assert.match(policy.validateUserPassword('aaaaaa!'), /between 8 and 64/);
 });
