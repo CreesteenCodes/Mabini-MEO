@@ -534,7 +534,16 @@ export function LoginPage({ onLogin }: LoginPageProps) {
                   <input
                     id="unlock-username"
                     value={username}
-                    onChange={(event) => setUsername(event.target.value)}
+                    onChange={(event) => {
+                      const nextUsername = event.target.value;
+                      setUsername(nextUsername);
+                      if (lockoutUsername.current !== nextUsername.trim().toLowerCase()) {
+                        lockoutUsername.current = null;
+                        lockoutExpiresAt.current = null;
+                        setLockSeconds(0);
+                        setError('');
+                      }
+                    }}
                     autoComplete="username"
                     className="h-11 w-full rounded-xl border border-white/80 bg-white pl-10 pr-3 text-sm text-slate-800 outline-none focus:ring-4 focus:ring-blue-300/25"
                     placeholder="Account username"

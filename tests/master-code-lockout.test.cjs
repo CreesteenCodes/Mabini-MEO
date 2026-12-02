@@ -68,3 +68,10 @@ test('database migration serializes attempts and restricts access to service rol
   assert.match(sql, /for update/i); assert.match(sql, /interval '15 minutes'/); assert.match(sql, /failures >= 3/);
   assert.match(sql, /revoke all on function public\.attempt_master_code_for_account\(text, text\) from public, anon, authenticated/);
 });
+
+test('login lockout uses a fixed duration, not an escalating multiplier', () => {
+  const sql = fs.readFileSync('supabase/migrations/20261128_fixed_login_lockout_duration.sql', 'utf8');
+  assert.match(sql, /make_interval\(mins => p_lock_minutes\)/);
+  assert.doesNotMatch(sql, /lockout_count\s*\*\s*p_lock_minutes/);
+  assert.match(sql, /where identifier = v_key for update/i);
+});
