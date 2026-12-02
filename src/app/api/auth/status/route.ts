@@ -5,6 +5,7 @@ import { NextResponse } from 'next/server';
 import { requireRole, withRefresh } from '@/lib/api';
 import { addActivityLog, listArchivedUsers, listUsers, mapProfile } from '@/lib/supabase-data';
 import { toDbRole } from '@/lib/supabase';
+import { validateUserPassword } from '@/lib/password-policy';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -67,7 +68,8 @@ export async function POST(request: Request) {
     return NextResponse.json({ message: `Unknown role: ${String(role)}.` }, { status: 400 });
   }
   const cred = String(password ?? '');
-  if (cred.length < 8 || cred.length > 64) return NextResponse.json({ message: 'Password must be between 8 and 64 characters.' }, { status: 400 });
+  const passwordError = validateUserPassword(cred);
+  if (passwordError) return NextResponse.json({ message: passwordError }, { status: 400 });
   if (dbRole !== 'inspector') {
     try { if (await anotherHeadExists(auth.admin, undefined, dbRole)) return NextResponse.json({ message: dbRole === 'head_engineer' ? HEAD_EXISTS : 'Only one current account is allowed for this role.' }, { status: 409 }); }
     catch { return NextResponse.json({ message: 'Unable to verify existing accounts.' }, { status: 500 }); }
@@ -153,9 +155,8 @@ export async function PATCH(request: Request) {
       const userId = String(payload.id);
       const nextEmail = String(payload.email).trim().toLowerCase();
       const nextPassword = String(payload.password ?? '');
-      if (nextPassword && (nextPassword.length < 8 || nextPassword.length > 64)) {
-        return NextResponse.json({ message: 'Password must be between 8 and 64 characters.' }, { status: 400 });
-      }
+      const passwordError = nextPassword ? validateUserPassword(nextPassword) : null;
+      if (passwordError) return NextResponse.json({ message: passwordError }, { status: 400 });
       // @mine — same tolerant resolution as create; an unknown value is an error,
       // not a silent fallback to encoder.
       const dbRole = toDbRole(payload.role);

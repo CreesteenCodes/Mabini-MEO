@@ -1030,3 +1030,8 @@ The hook can always be bypassed for a single commit with `git commit --no-verify
 - Add a system-wide, database-backed master-code limit: three consecutive incorrect attempts lock account unlocking and master-code changes for 15 minutes; a correct attempt resets the count.
 - Show the countdown on the login screen, disable unlocking during the lockout, and enforce the restriction server-side (including administrator unlocks). Status and verification failures fail closed.
 - Applied the supporting migration to the shared Supabase database; verified RPC access restrictions without submitting real master-code attempts. Focused tests, TypeScript and production build passed.
+
+### User password special-character requirement
+- Enforce 8–64 characters and at least one printable ASCII special character when creating or changing user account passwords and when resetting passwords, with matching form guidance and server validation.
+- Existing passwords, login, blank password edits, and the separate master code are unchanged.
+- Password/account focused tests, TypeScript and production build passed. Full suite: 241 passed; two previously observed AI generation timing tests failed.
