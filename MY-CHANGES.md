@@ -1025,3 +1025,8 @@ The hook can always be bypassed for a single commit with `git commit --no-verify
 - Restrict the maintenance donut to unscheduled completed inspection results whose overall displayed condition is Fair, Poor or Bad; do not use component ratings to decide inclusion.
 - Good and unscored results are excluded even when an element is unsatisfactory. Inspection Details currently maps all positive scores below 5 to Poor, so it does not presently produce an overall Bad label.
 - Dashboard and inspection tests and TypeScript passed.
+
+### Master code lockout
+- Add a system-wide, database-backed master-code limit: three consecutive incorrect attempts lock account unlocking and master-code changes for 15 minutes; a correct attempt resets the count.
+- Show the countdown on the login screen, disable unlocking during the lockout, and enforce the restriction server-side (including administrator unlocks). Status and verification failures fail closed.
+- Applied the supporting migration to the shared Supabase database; verified RPC access restrictions without submitting real master-code attempts. Focused tests, TypeScript and production build passed.

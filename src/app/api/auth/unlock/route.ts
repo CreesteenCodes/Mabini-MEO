@@ -15,6 +15,20 @@ const MASTER_KEY = 'master_unlock_code_hash';
 const MIN_LENGTH = 8;
 const HEAD = 'head_engineer';
 
+function lockResponse(seconds: number) {
+  return NextResponse.json({ message: `Master code locked after too many failed attempts. Try again in ${Math.ceil(seconds / 60)} minute(s).`, locked: true, retryAfterSeconds: seconds }, { status: 423 });
+}
+async function masterStatus(admin: ReturnType<typeof createAdminClient>) {
+  const { data, error } = await admin.rpc('master_code_lock_status');
+  if (error || !data || typeof data.locked !== 'boolean') throw new Error('Master code lock status unavailable');
+  return data as { locked: boolean; retry_after_seconds: number };
+}
+async function attemptCode(admin: ReturnType<typeof createAdminClient>, code: string) {
+  const { data, error } = await admin.rpc('attempt_master_code', { p_code: code });
+  if (error || !data || typeof data.valid !== 'boolean' || typeof data.locked !== 'boolean') throw new Error('Master code verification unavailable');
+  return data as { valid: boolean; locked: boolean; retry_after_seconds: number; attempts_remaining?: number };
+}
+
 /**
  * @mine — Is a master code configured? (Head Engineer only.)
  * Lets the UI say "set one" instead of "change it", and lets the owner check the
@@ -49,6 +63,12 @@ export async function POST(request: Request) {
   if (!identifier) return NextResponse.json({ message: 'Username is required.' }, { status: 400 });
   const key = identifier.toLowerCase();
   const admin = createAdminClient();
+  try {
+    const status = await masterStatus(admin);
+    if (status.locked) return lockResponse(status.retry_after_seconds);
+  } catch {
+    return NextResponse.json({ message: 'Unable to check master code lockout. Try again later.' }, { status: 503 });
+  }
 
   const auth = await requireAuth(request);
   const byAdmin = auth?.profile.roleDb === HEAD;
@@ -69,8 +89,14 @@ export async function POST(request: Request) {
         { status: 409 },
       );
     }
-    const { data } = await admin.rpc('verify_master_code', { p_code: provided });
-    byMasterCode = data === true;
+    try {
+      const attempt = await attemptCode(admin, provided);
+      if (attempt.locked) return lockResponse(attempt.retry_after_seconds);
+      if (!attempt.valid) return NextResponse.json({ message: `Invalid master unlock code. ${attempt.attempts_remaining ?? 0} attempt(s) remaining.`, requiresMaster: true, masterCodeConfigured: true }, { status: 401 });
+      byMasterCode = true;
+    } catch {
+      return NextResponse.json({ message: 'Unable to verify the master code. Try again later.' }, { status: 503 });
+    }
   }
   if (!byAdmin && !byMasterCode) {
     return NextResponse.json(
@@ -111,12 +137,23 @@ export async function PATCH(request: Request) {
   }
 
   const admin = createAdminClient();
+  try {
+    const status = await masterStatus(admin);
+    if (status.locked) return lockResponse(status.retry_after_seconds);
+  } catch {
+    return NextResponse.json({ message: 'Unable to check master code lockout. Try again later.' }, { status: 503 });
+  }
   const { data: existing } = await admin.from('system_settings').select('key').eq('key', MASTER_KEY).maybeSingle();
   const firstTime = !existing;
 
   if (!firstTime) {
-    const { data: ok } = await admin.rpc('verify_master_code', { p_code: currentValue });
-    if (ok !== true) return NextResponse.json({ message: 'Current master password is incorrect.' }, { status: 401 });
+    try {
+      const attempt = await attemptCode(admin, currentValue);
+      if (attempt.locked) return lockResponse(attempt.retry_after_seconds);
+      if (!attempt.valid) return NextResponse.json({ message: `Current master password is incorrect. ${attempt.attempts_remaining ?? 0} attempt(s) remaining.` }, { status: 401 });
+    } catch {
+      return NextResponse.json({ message: 'Unable to verify the master code. Try again later.' }, { status: 503 });
+    }
   }
 
   // @mine — call with the SERVICE ROLE, not the user client: EXECUTE on this RPC is
