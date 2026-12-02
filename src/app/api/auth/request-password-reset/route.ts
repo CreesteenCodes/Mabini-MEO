@@ -12,7 +12,12 @@ export async function POST(request: Request) {
   const normalizedEmail = String(email ?? '').trim().toLowerCase();
   if (!normalizedEmail) return NextResponse.json({ message: 'Registered email is required.' }, { status: 400 });
 
-  const origin = process.env.NEXT_PUBLIC_SITE_URL || new URL(request.url).origin;
+  // Only use a preview hostname supplied by Vercel itself; never trust an
+  // arbitrary incoming Host header for a password-recovery redirect.
+  const requestOrigin = new URL(request.url).origin;
+  const previewHosts = [process.env.VERCEL_BRANCH_URL].filter(Boolean);
+  const isTrustedPreview = process.env.VERCEL_ENV === 'preview' && previewHosts.some(host => requestOrigin === `https://${host}`);
+  const origin = isTrustedPreview ? requestOrigin : process.env.NEXT_PUBLIC_SITE_URL || requestOrigin;
   const anon = createAnonClient();
   const { error } = await anon.auth.resetPasswordForEmail(normalizedEmail, {
     redirectTo: `${origin}/reset-password`,
