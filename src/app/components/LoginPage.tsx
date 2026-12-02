@@ -105,6 +105,7 @@ export function LoginPage({ onLogin }: LoginPageProps) {
           throw new Error(`Lock status request failed with status ${response.status}.`);
         }
         const payload = await response.json();
+        if (controller.signal.aborted) return;
         const retryAfterSeconds = payload?.locked?.[key];
 
         if (typeof retryAfterSeconds === 'number' && retryAfterSeconds > 0) {
@@ -185,7 +186,7 @@ export function LoginPage({ onLogin }: LoginPageProps) {
     event.preventDefault();
     setUnlockError('');
     setUnlockMsg('');
-    if (!masterStatusAvailable || masterLockSeconds > 0) return;
+    if (!masterStatusAvailable || masterLockSeconds > 0 || lockSeconds <= 0 || lockoutUsername.current !== username.trim().toLowerCase()) return;
 
     if (!username.trim()) {
       setUnlockError('Enter the username you want to unlock.');
@@ -408,7 +409,7 @@ export function LoginPage({ onLogin }: LoginPageProps) {
                 <div className="flex justify-center pt-0.5 text-xs">
                   <button
                     type="button"
-                    disabled={!masterStatusAvailable || masterLockSeconds > 0}
+                    disabled={!masterStatusAvailable || masterLockSeconds > 0 || lockSeconds <= 0 || lockoutUsername.current !== username.trim().toLowerCase()}
                     onClick={() => {
                       setUnlockError('');
                       setUnlockMsg('');
@@ -560,7 +561,7 @@ export function LoginPage({ onLogin }: LoginPageProps) {
                 </button>
                 <button
                   type="submit"
-                  disabled={!masterStatusAvailable || masterLockSeconds > 0}
+                  disabled={!masterStatusAvailable || masterLockSeconds > 0 || lockSeconds <= 0 || lockoutUsername.current !== username.trim().toLowerCase()}
                   className="disabled:cursor-not-allowed disabled:opacity-50 h-11 flex-1 rounded-xl bg-gradient-to-r from-blue-500 to-indigo-500 text-sm font-bold text-white shadow-lg shadow-blue-950/20 transition hover:brightness-110 focus:outline-none focus:ring-2 focus:ring-blue-200"
                 >
                   Unlock account
