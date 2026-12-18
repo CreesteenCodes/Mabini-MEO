@@ -21,7 +21,7 @@ function load(file, mocks = {}) {
 }
 
 const charts = new Proxy({}, { get: () => ({ children }) => React.createElement('div', null, children) });
-const { Dashboard } = load('src/app/components/Dashboard.tsx', { recharts: charts });
+const { Dashboard } = load('src/app/components/Dashboard.tsx', { recharts: charts, '@/lib/inspection-selection': load('src/lib/inspection-selection.ts') });
 const { AnalyticsDashboard, pavementDistribution, maintenanceDistribution, distributionInsight } = load('src/app/components/AnalyticsDashboard.tsx', { recharts: charts, './Dashboard': { Dashboard }, '@/lib/inspection-selection': load('src/lib/inspection-selection.ts') });
 
 test('overview welcomes each signed-in user by the provided name', () => {
@@ -85,4 +85,19 @@ test('analytics displays chart descriptions, completed percentage and view-all b
   assert.equal((html.match(/sm:col-span-4/g) || []).length, 3);
   assert.match(html, /1 \(50%\) is completed/);
   assert.ok(html.includes('View All'));
+});
+
+test('road audits count each recorded road result and exclude all pending entries', () => {
+  const roads = [{ id: 'a', type: 'Local Road' }, { id: 'b', type: 'Local Road' }, { id: 'c', type: 'Bridge' }];
+  const inspections = [
+    { id: '1', localRoadId: 'a', date: '2024-01-01' },
+    { id: '2', localRoadId: 'a', date: '2025-01-01' },
+    { id: '3', localRoadId: 'b', date: '2025-01-01', isScheduledAnnualFollowUp: true },
+    { id: '4', localRoadId: 'b', date: '2025-01-01', isPendingValidationInspection: true },
+    { id: '5', localRoadId: 'b', date: '2025-01-01', isValidationInspection: true },
+    { id: '6', localRoadId: 'c', date: '2025-01-01' },
+  ];
+  const render = items => renderToStaticMarkup(React.createElement(Dashboard, { localRoadData: roads, inspections: items, userName: 'User', onTabChange() {}, kpiOnly: true }));
+  assert.match(render(inspections), /Recent Road Audits<\/p><p[^>]*>2<\/p><p[^>]*>Across 1 road section/);
+  assert.match(render(inspections.slice(2)), /Recent Road Audits<\/p><p[^>]*>0<\/p><p[^>]*>Across 0 road sections/);
 });
