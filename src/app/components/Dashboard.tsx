@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { isPendingInspection } from '@/lib/inspection-selection';
 import {
   BarChart,
   Bar,
@@ -110,7 +111,8 @@ export function Dashboard({ localRoadData, inspections, userName, onTabChange, a
       ? `The five-row panel shows ${latestInspections.length} of ${roadInspections.length} road inspections. ${recentRatings.length} include a numeric rating, averaging ${recentAverageRating.toFixed(1)}/10 (range ${Math.min(...recentRatings)}–${Math.max(...recentRatings)}); ${latestInspections.length - recentRatings.length} ${latestInspections.length - recentRatings.length === 1 ? 'has' : 'have'} no usable rating.`
       : `The panel shows ${latestInspections.length} of ${roadInspections.length} road inspections, but none has a usable numeric rating for analysis.`
     : 'No sufficient data available for analysis.';
-  const roadSectionsWithInspections = new Set(roadInspections.map(inspection => inspection.localRoadId)).size;
+  const recordedRoadInspections = roadInspections.filter(inspection => !isPendingInspection(inspection));
+  const roadSectionsWithInspections = new Set(recordedRoadInspections.map(inspection => inspection.localRoadId)).size;
 
   const summaryCards = [
     {
@@ -137,7 +139,7 @@ export function Dashboard({ localRoadData, inspections, userName, onTabChange, a
     },
     {
       label: 'Recent Road Audits',
-      value: roadInspections.length,
+      value: recordedRoadInspections.length,
       note: `Across ${roadSectionsWithInspections} road section${roadSectionsWithInspections === 1 ? '' : 's'}`,
       icon: Clock3,
       color: 'blue',

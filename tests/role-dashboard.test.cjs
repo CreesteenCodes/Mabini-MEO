@@ -16,7 +16,7 @@ const workflow = load('src/lib/project-validation-workflow.ts');
 const selection = load('src/lib/inspection-selection.ts');
 const metrics = load('src/lib/dashboard-analytics.ts', { './project-validation-workflow': workflow, './inspection-selection': selection });
 const charts = new Proxy({}, { get: () => ({ children }) => React.createElement('div', null, children) });
-const dashboard = load('src/app/components/Dashboard.tsx', { recharts: charts });
+const dashboard = load('src/app/components/Dashboard.tsx', { recharts: charts, '@/lib/inspection-selection': load('src/lib/inspection-selection.ts') });
 const { RoleDashboard } = load('src/app/components/RoleDashboard.tsx', { recharts: charts, '@/lib/dashboard-analytics': metrics, './Dashboard': dashboard });
 const entry = (year, result) => ({ year, result, dueDate: '', remarks: '' });
 const projects = [
